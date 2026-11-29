@@ -7,7 +7,7 @@ from a tag `v<version>`. Every package has the same version.
 
 | What | Where |
 | --- | --- |
-| The crates `rustorb-dds-security`, `rustorb-xtypes`, `rustorb-rtps`, `rustorb-dds`, `rustorb-dds-corba` and `rustorb-dds-ffi` (in this order: each depends only on those before it) | crates.io |
+| The crates `rustorb-dds-security`, `rustorb-xtypes`, `rustorb-rtps`, `rustorb-dds`, `rustorb-dds-corba`, `rustorb-dds-ffi` and `rustorb-dds-ros2` (in this order: each depends only on those before it) | crates.io |
 | The Python package `rustorb-dds` (`python/`, with its native module in `crates/rustorb-dds-python`): one abi3 wheel (CPython 3.9 and later) for each of Linux x86_64 and aarch64 (manylinux 2.28), macOS x86_64 and arm64, and Windows x64, and the sdist | PyPI |
 | `rustorb-dds-native-<version>-<platform>` (`.tar.gz`, `.zip` on Windows): `librustorb_dds_ffi` of the C ABI, shared and static, with `rustorb/dds.h`, for Linux x86_64 and aarch64 (glibc 2.28), macOS arm64 and x86_64, and Windows x64 ([docs/c-abi.md](c-abi.md)) | GitHub Release |
 | The NuGet package `Rustorb.Dds` (`dotnet/src/Rustorb.Dds`, .NET 8), with `librustorb_dds_ffi` of the native archives in `runtimes/<rid>/native` (`linux-x64`, `linux-arm64`, `osx-arm64`, `osx-x64`, `win-x64`) | nuget.org |

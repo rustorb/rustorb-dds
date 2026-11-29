@@ -411,6 +411,27 @@ the host in `RUST`. A rustorb-dds listener must hear `COUNT` messages
 `COUNT` messages of the rustorb-dds talker, in order. The CI job `ros2`
 runs the script and keeps the logs as an artifact.
 
+The script then tries the ROS 2 layer, `rustorb-dds-ros2`
+([docs/ros2.md](../docs/ros2.md)):
+
+- `typehashes`: the example `ros2_typehash` computes the RIHS01 hash of
+  every `.msg` and `.srv` under `AMENT_PREFIX_PATH`, and of the
+  definitions built into the crate; `ros2_typehash.py` compares them with
+  the hashes ROS 2 installs in the `.json` file next to each interface.
+- `rustorb-node-to-<rmw>`: the example `ros2_node talker` (node
+  `/rustorb_talker`, `/chatter` and `/cmd_vel` of type
+  `geometry_msgs/msg/Twist`, types read from the `.msg` files): `ros2 node
+  list` must show the node, `ros2 topic info -v /chatter` its node name
+  and the type hash, and `ros2 topic echo --once /cmd_vel` a message.
+- `<rmw>-to-rustorb-node`: the demo talker and `ros2 topic pub /cmd_vel`
+  against `ros2_node listener` and `ros2_node twist_listener`, which
+  must hear the messages and find the type hash in the writers'
+  USER_DATA.
+
+The node cases need the ROS 2 command line (`ros-jazzy-ros2node`,
+`ros-jazzy-ros2topic`) and `ros-jazzy-geometry-msgs`, which the CI job
+installs; without the command line, they are skipped.
+
 What a ROS 2 (Jazzy) node puts on DDS, seen from outside (with
 `ros2 topic info -v` and in captures):
 
@@ -430,7 +451,8 @@ What a ROS 2 (Jazzy) node puts on DDS, seen from outside (with
   `_CREATED_BY_BARE_DDS_APP_`; with them, the hash, and the node as
   `_NODE_NAME_UNKNOWN_`. The node name and namespace come from the topic
   `ros_discovery_info` (type `rmw_dds_common::msg::dds_::ParticipantEntitiesInfo_`),
-  which the example does not write.
+  which the example does not write; the crate `rustorb-dds-ros2` does
+  ([docs/ros2.md](../docs/ros2.md)).
 - The demo talker starts publishing at once, so a listener that matches
   it late misses the first messages; the example's talker waits for a
   listener first.

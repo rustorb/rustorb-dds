@@ -40,6 +40,7 @@ python python/examples/hello_world.py pub
 | `rustorb-dds-python` | The native module of the Python package `rustorb_dds` ([python/](python/)), with PyO3; not published to crates.io | MIT OR Apache-2.0 |
 | `rustorb-dds-ffi` | The C ABI ([`include/rustorb/dds.h`](crates/rustorb-dds-ffi/include/rustorb/dds.h)) the C++, Java, .NET and Ruby bindings are built on ([docs/c-abi.md](docs/c-abi.md)) | MIT OR Apache-2.0 |
 | `rustorb-dds-corba` | CORBA TypeCodes and anys (`rustorb-core`) as DDS-XTypes types and DynamicData, and back ([docs/corba.md](docs/corba.md)); the only crate here that depends on the ORB | MIT OR Apache-2.0 |
+| `rustorb-dds-ros2` | The conventions of ROS 2 on DDS: names (`rt/`, `rq/`, `rr/`, `pkg::msg::dds_::Name_`), types from `.msg`/`.srv` files as DynamicTypes, RIHS01 type hashes, QoS profiles, nodes on `ros_discovery_info`, messages as trees of named values ([docs/ros2.md](docs/ros2.md)) | MIT OR Apache-2.0 |
 
 The C++ binding ([cpp/](cpp/), [docs/cpp.md](docs/cpp.md)) is header only: the ISO/IEC C++ PSM for DDS (`<dds/dds.hpp>`) on that C ABI, with types from `rustorb-idl -bc++11 -Wbdds_only` (MIT OR Apache-2.0).
 
