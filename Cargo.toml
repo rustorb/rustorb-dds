@@ -9,6 +9,7 @@ members = [
     "crates/rustorb-dds-corba",
     "crates/rustorb-dds-security",
     "crates/rustorb-dds-perf",
+    "crates/rustorb-dds-ros2",
 ]
 exclude = ["fuzz"]
 
@@ -30,6 +31,7 @@ rustorb-xtypes = { path = "crates/rustorb-xtypes", version = "0.3.0" }
 rustorb-rtps = { path = "crates/rustorb-rtps", version = "0.3.0", default-features = false }
 rustorb-dds-security = { path = "crates/rustorb-dds-security", version = "0.3.0" }
 rustorb-dds = { path = "crates/rustorb-dds", version = "0.3.0" }
+rustorb-dds-ros2 = { path = "crates/rustorb-dds-ros2", version = "0.3.0" }
 # Socket options std lacks (SO_REUSEADDR before bind, IP_MULTICAST_IF).
 # MIT OR Apache-2.0.
 socket2 = { version = "0.6", features = ["all"] }

@@ -388,7 +388,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           # In the order of their dependencies.
-          for c in rustorb-dds-security rustorb-xtypes rustorb-rtps rustorb-dds rustorb-dds-corba rustorb-dds-ffi; do
+          for c in rustorb-dds-security rustorb-xtypes rustorb-rtps rustorb-dds rustorb-dds-corba rustorb-dds-ffi rustorb-dds-ros2; do
             code=$(curl -s -o /dev/null -w '%{http_code}' -A "rustorb-dds release workflow" \
               "https://crates.io/api/v1/crates/$c/$VERSION")
             if [[ "$code" == 200 ]]; then

@@ -2852,6 +2852,43 @@ fn type_lookup_replied(inner: &mut Inner, r: TypeLookupReplied, now: Instant) {
     }
 }
 
+/// A writer or reader of another participant, as discovered with SEDP
+/// (DDSI-RTPS 2.5, 8.5.4): part of the `PublicationBuiltinTopicData` or
+/// `SubscriptionBuiltinTopicData` of DDS 1.4 (2.2.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DiscoveredEndpoint {
+    /// The endpoint's GUID (`key`).
+    pub guid: Guid,
+    /// The GUID of its participant (`participant_key`).
+    pub participant_guid: Guid,
+    /// The topic name.
+    pub topic_name: String,
+    /// The type name.
+    pub type_name: String,
+    /// RELIABILITY.
+    pub reliability: ReliabilityKind,
+    /// DURABILITY.
+    pub durability: DurabilityKind,
+    /// USER_DATA: octets for the application (ROS 2 puts
+    /// `typehash=...;` there).
+    pub user_data: Vec<u8>,
+}
+
+impl From<&EndpointData> for DiscoveredEndpoint {
+    fn from(d: &EndpointData) -> Self {
+        DiscoveredEndpoint {
+            guid: d.guid,
+            participant_guid: d.participant_guid,
+            topic_name: d.topic_name.clone(),
+            type_name: d.type_name.clone(),
+            reliability: d.reliability.kind,
+            durability: d.durability,
+            user_data: d.user_data.clone(),
+        }
+    }
+}
+
 /// A DDS domain participant (DDS 1.4, 2.2.2.2.1): the entry point that
 /// creates topics, publishers and subscribers in one domain.
 ///
@@ -3380,6 +3417,46 @@ impl DomainParticipant {
         let mut v: Vec<GuidPrefix> = g.spdp.participants().map(|p| p.guid_prefix).collect();
         v.sort();
         v
+    }
+
+    /// The writers of other participants discovered (with SEDP), with
+    /// what they announced: the `PublicationBuiltinTopicData` of DDS 1.4
+    /// (2.2.5), in part. Those of topic `topic_name` only, when given.
+    pub fn discovered_publications(&self, topic_name: Option<&str>) -> Vec<DiscoveredEndpoint> {
+        let g = self.shared.lock_any();
+        let mut v: Vec<DiscoveredEndpoint> = g
+            .sedp
+            .remote_writers()
+            .filter(|d| topic_name.is_none_or(|t| d.topic_name == t))
+            .map(DiscoveredEndpoint::from)
+            .collect();
+        v.sort_by_key(|d| d.guid);
+        v
+    }
+
+    /// The readers of other participants discovered, as
+    /// [`Self::discovered_publications`] the writers.
+    pub fn discovered_subscriptions(&self, topic_name: Option<&str>) -> Vec<DiscoveredEndpoint> {
+        let g = self.shared.lock_any();
+        let mut v: Vec<DiscoveredEndpoint> = g
+            .sedp
+            .remote_readers()
+            .filter(|d| topic_name.is_none_or(|t| d.topic_name == t))
+            .map(DiscoveredEndpoint::from)
+            .collect();
+        v.sort_by_key(|d| d.guid);
+        v
+    }
+
+    /// A writer or reader of another participant, by its GUID: for
+    /// instance the writer of a sample ([`crate::SampleInfo::writer`]),
+    /// to read the USER_DATA it announced.
+    pub fn discovered_endpoint(&self, guid: &Guid) -> Option<DiscoveredEndpoint> {
+        let g = self.shared.lock_any();
+        g.sedp
+            .remote_writer(guid)
+            .or_else(|| g.sedp.remote_reader(guid))
+            .map(DiscoveredEndpoint::from)
     }
 
     /// Revokes the identity of the authenticated participant `prefix`

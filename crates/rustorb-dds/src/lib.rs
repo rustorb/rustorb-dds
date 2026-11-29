@@ -109,7 +109,7 @@ pub use listener::{
     DomainParticipantListener, PublisherListener, SubscriberListener, TopicListener,
 };
 pub use loan::{PlainType, ReadLoan, WriteLoan};
-pub use participant::{DomainParticipant, ParticipantConfig, VENDOR_ID};
+pub use participant::{DiscoveredEndpoint, DomainParticipant, ParticipantConfig, VENDOR_ID};
 pub use publisher::{DataWriter, Publisher, WriteParams};
 pub use qos::{
     DataReaderQos, DataWriterQos, DurabilityKind, DurabilityService, History, Liveliness,

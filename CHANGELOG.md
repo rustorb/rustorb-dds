@@ -8,6 +8,21 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ## [Unreleased]
 
+### Added
+
+- The crate `rustorb-dds-ros2`, the ROS 2 layer (docs/ros2.md,
+  OpenJUIZ/juiz#666): ROS 2 names and their DDS names, `.msg` and `.srv`
+  files as DynamicTypes with their RIHS01 type hashes (REP-2011), the QoS
+  profiles by name, the `key=value;` entries of USER_DATA, nodes announced
+  on `ros_discovery_info`, and messages as trees of named values checked
+  against their types. interop/ros2.sh compares the hashes with those
+  ROS 2 Jazzy ships and tries the nodes with `ros2 node list`, `ros2
+  topic info -v`, `echo` and `pub`.
+- `DomainParticipant::discovered_publications`, `discovered_subscriptions`
+  and `discovered_endpoint`: the writers and readers of other
+  participants, with their USER_DATA (`DiscoveredEndpoint`), for instance
+  of the writer of a sample (`SampleInfo::writer`).
+
 ### Changed
 
 - The HEARTBEATs to an OpenDDS reader keep their first sequence number

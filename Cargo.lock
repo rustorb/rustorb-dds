@@ -829,6 +829,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustorb-dds-ros2"
+version = "0.3.0"
+dependencies = [
+ "rustorb-cdr",
+ "rustorb-dds",
+ "rustorb-xtypes",
+ "sha2",
+]
+
+[[package]]
 name = "rustorb-dds-security"
 version = "0.3.0"
 dependencies = [

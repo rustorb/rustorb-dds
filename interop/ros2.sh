@@ -2,7 +2,12 @@
 # Runs ROS 2's demo talker and listener (demo_nodes_cpp) against the
 # rustorb-dds `ros2` example, and its add_two_ints client and server
 # against the `ros2_service` example, in both directions, with each ROS 2
-# middleware given, on this host.
+# middleware given, on this host. Then the ROS 2 layer, rustorb-dds-ros2:
+# the type hashes it computes against those ROS 2 ships, and its
+# `ros2_node` example against ROS 2's tools (`ros2 node list`, `ros2 topic
+# info -v`, `ros2 topic echo` and `ros2 topic pub`, which the ROS 2
+# packages ros2node and ros2topic give; the cases are skipped without
+# them).
 #
 #   interop/ros2.sh
 #
@@ -16,6 +21,10 @@
 #   RUST     the rustorb-dds `ros2` example to run (default: built with
 #            cargo)
 #   RUST_SERVICE  the rustorb-dds `ros2_service` example to run
+#            (default: built with cargo)
+#   RUST_NODE  the rustorb-dds-ros2 `ros2_node` example to run (default:
+#            built with cargo)
+#   RUST_TYPEHASH  the rustorb-dds-ros2 `ros2_typehash` example to run
 #            (default: built with cargo)
 #   OUT      where to write the logs (default target/interop-ros2)
 #   COUNT    messages each listener must hear (default 5)
@@ -73,6 +82,13 @@ if [ -z "${RUST_SERVICE:-}" ]; then
   cargo build --quiet --example ros2_service || exit 1
   RUST_SERVICE="$ROOT/target/debug/examples/ros2_service"
 fi
+
+if [ -z "${RUST_NODE:-}" ]; then
+  log "building the rustorb-dds-ros2 ros2_node and ros2_typehash examples"
+  cargo build --quiet -p rustorb-dds-ros2 --example ros2_node --example ros2_typehash || exit 1
+  RUST_NODE="$ROOT/target/debug/examples/ros2_node"
+fi
+RUST_TYPEHASH=${RUST_TYPEHASH:-$ROOT/target/debug/examples/ros2_typehash}
 
 DOMAIN=110
 FAILED=()
@@ -169,11 +185,103 @@ rustorb_client_to_ros() {
   [ "$rc" -eq 0 ] && [ "$got" -eq "$COUNT" ] && result "$name" 1 || result "$name" 0
 }
 
+# The type hashes of every interface of the installation, and of the
+# definitions built into rustorb-dds-ros2, against those ROS 2 ships.
+typehashes() {
+  local name="typehashes" dir="$OUT/typehashes"
+  if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  log "$name"
+  mkdir -p "$dir"
+  "$RUST_TYPEHASH" all >"$dir/all.txt" 2>&1
+  "$RUST_TYPEHASH" builtin >"$dir/builtin.txt" 2>&1
+  python3 "$ROOT/interop/ros2_typehash.py" "$dir/all.txt" "$dir/builtin.txt" >"$dir/compare.log" 2>&1
+  local rc=$?
+  tail -n 30 "$dir/compare.log"
+  [ "$rc" -eq 0 ] && result "$name" 1 || result "$name" 0
+}
+
+have_ros2_cli() {
+  command -v ros2 >/dev/null 2>&1 && ros2 topic --help >/dev/null 2>&1 && ros2 node --help >/dev/null 2>&1
+}
+
+# Retries `ros2 ...` (with --no-daemon) until its output matches the
+# extended regular expression $1, or TIMEOUT passes; the output goes to $2.
+ros2_until() {
+  local want=$1 out=$2
+  shift 2
+  local end=$((SECONDS + TIMEOUT))
+  while [ $SECONDS -lt $end ]; do
+    timeout 20 ros2 "$@" >"$out" 2>&1
+    grep -Eq "$want" "$out" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# The rustorb-dds-ros2 talker: ROS 2's tools must see its node, the node
+# and the type hash of its writer on /chatter, and its messages on
+# /cmd_vel (geometry_msgs/msg/Twist).
+node_to_ros() {
+  local rmw=$1 name="rustorb-node-to-$1" dir="$OUT/rustorb-node-to-$1"
+  DOMAIN=$((DOMAIN + 1))
+  if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  if ! have_ros2_cli; then RESULTS+=("SKIP $name (no ros2 node / ros2 topic)"); return; fi
+  log "$name (domain $DOMAIN)"
+  mkdir -p "$dir"
+  timeout $((4 * TIMEOUT)) "$RUST_NODE" talker "$DOMAIN" 100000 200 >"$dir/talker.log" 2>&1 &
+  local talker=$! ok=1
+  export RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN
+  ros2_until '^/rustorb_talker$' "$dir/node_list.log" node list --no-daemon || ok=0
+  ros2_until 'Node name: rustorb_talker' "$dir/topic_info.log" topic info -v /chatter --no-daemon || ok=0
+  grep -q 'RIHS01_df668c740482bbd48fb39d76a70dfd4bd59db1288021743503259e948f6b1a18' "$dir/topic_info.log" || ok=0
+  timeout "$TIMEOUT" ros2 topic echo --once /cmd_vel geometry_msgs/msg/Twist >"$dir/echo.log" 2>&1
+  grep -A1 '^linear:' "$dir/echo.log" | grep -Eq '^  x: [0-9.]*[1-9]' || ok=0
+  unset RMW_IMPLEMENTATION ROS_DOMAIN_ID
+  kill "$talker" 2>/dev/null
+  wait "$talker" 2>/dev/null
+  result "$name" "$ok"
+}
+
+# ROS 2's talker, and `ros2 topic pub` of a geometry_msgs/msg/Twist: the
+# rustorb-dds-ros2 listeners must hear them, and see the type hash in
+# the USER_DATA of the writers.
+ros_to_node() {
+  local rmw=$1 name="$1-to-rustorb-node" dir="$OUT/$1-to-rustorb-node"
+  DOMAIN=$((DOMAIN + 1))
+  if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  log "$name (domain $DOMAIN)"
+  mkdir -p "$dir"
+  local ok=1
+  RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN \
+    timeout -s INT $((TIMEOUT + 10)) "$DEMO/talker" >"$dir/talker.log" 2>&1 &
+  local talker=$!
+  timeout $((TIMEOUT + 5)) "$RUST_NODE" listener "$DOMAIN" "$COUNT" "$TIMEOUT" >"$dir/listener.log" 2>&1 || ok=0
+  kill -INT "$talker" 2>/dev/null
+  wait "$talker" 2>/dev/null
+  [ "$(grep -c 'I heard: \[Hello World: [0-9]*\] (RIHS01_df668c74' "$dir/listener.log")" -ge "$COUNT" ] || ok=0
+  if have_ros2_cli; then
+    RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN \
+      timeout -s INT $((TIMEOUT + 10)) ros2 topic pub -r 5 /cmd_vel geometry_msgs/msg/Twist \
+      '{linear: {x: 2.5}}' >"$dir/pub.log" 2>&1 &
+    local pub=$!
+    timeout $((TIMEOUT + 5)) "$RUST_NODE" twist_listener "$DOMAIN" 3 "$TIMEOUT" >"$dir/twist_listener.log" 2>&1 || ok=0
+    kill -INT "$pub" 2>/dev/null
+    wait "$pub" 2>/dev/null
+    [ "$(grep -c 'I heard: linear.x 2.5 (RIHS01_' "$dir/twist_listener.log")" -ge 3 ] || ok=0
+  fi
+  result "$name" "$ok"
+}
+
 for rmw in "${RMW_LIST[@]}"; do
   ros_to_rustorb "$rmw"
   rustorb_to_ros "$rmw"
   ros_client_to_rustorb "$rmw"
   rustorb_client_to_ros "$rmw"
+done
+typehashes
+for rmw in "${RMW_LIST[@]}"; do
+  node_to_ros "$rmw"
+  ros_to_node "$rmw"
 done
 
 printf '%s\n' "${RESULTS[@]}" | tee "$OUT/results.txt"

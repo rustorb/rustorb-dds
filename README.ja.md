@@ -29,6 +29,7 @@ python python/examples/hello_world.py pub
 | `rustorb-dds-python` | Python パッケージ `rustorb_dds`（[python/](python/)）のネイティブモジュール。PyO3 を使う。crates.io には公開しない | MIT OR Apache-2.0 |
 | `rustorb-dds-ffi` | C++ と Java のバインディングの土台になる C ABI（[`include/rustorb/dds.h`](crates/rustorb-dds-ffi/include/rustorb/dds.h)、[docs/c-abi.md](docs/c-abi.md)） | MIT OR Apache-2.0 |
 | `rustorb-dds-corba` | CORBA の TypeCode と any（`rustorb-core`）を DDS-XTypes の型と DynamicData に変換し、その逆も行う（[docs/corba.md](docs/corba.md)）。ORB に依存するのはこのクレートだけ | MIT OR Apache-2.0 |
+| `rustorb-dds-ros2` | DDS の上の ROS 2 の決まり: 名前（`rt/`、`rq/`、`rr/`、`pkg::msg::dds_::Name_`）、`.msg`/`.srv` からの DynamicType、RIHS01 の型ハッシュ、QoS プロファイル、`ros_discovery_info` でのノードの告知、名前付きの値の木（[docs/ros2.md](docs/ros2.md)） | MIT OR Apache-2.0 |
 
 C++ バインディング（[cpp/](cpp/)、[docs/cpp.md](docs/cpp.md)）はヘッダだけで、この C ABI の上に ISO/IEC の C++ PSM（`<dds/dds.hpp>`）を実装します。型は `rustorb-idl -bc++11 -Wbdds_only` が書きます（MIT OR Apache-2.0）。
 

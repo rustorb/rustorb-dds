@@ -1,0 +1,24 @@
+[package]
+name = "rustorb-dds-ros2"
+description = "The ROS 2 conventions on DDS for rustorb-dds: names, interface types from .msg/.srv, RIHS01 type hashes, node discovery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[dependencies]
+rustorb-dds = { workspace = true }
+rustorb-xtypes = { workspace = true }
+# SHA-256 of the RIHS01 type hash (MIT OR Apache-2.0).
+sha2 = "0.10"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rustorb-cdr = { workspace = true }
