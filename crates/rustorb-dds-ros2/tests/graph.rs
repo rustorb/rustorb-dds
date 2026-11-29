@@ -21,7 +21,7 @@ fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
 
 /// A participant on the loopback interface only, as the other tests
 /// (multicast on the other interfaces of CI hosts is unreliable).
-fn ros(domain: u32) -> RosParticipant {
+fn ros_participant(domain: u32) -> RosParticipant {
     RosParticipant::with_config(ParticipantConfig::localhost(domain)).unwrap()
 }
 
@@ -34,8 +34,8 @@ fn string_type() -> rustorb_dds_ros2::MessageType {
 #[test]
 fn talk_and_listen() {
     let ty = string_type();
-    let talker = ros(71);
-    let listener = ros(71);
+    let talker = ros_participant(71);
+    let listener = ros_participant(71);
     let tn = talker.create_node("/demo", "talker").unwrap();
     let ln = listener.create_node("/demo", "listener").unwrap();
     let mut extra = UserData::new();
@@ -142,7 +142,7 @@ fn discovery_info() {
         .unwrap()
         .create_datareader_with_qos(&topic, QosProfile::TRANSIENT_LOCAL.reader_qos(Vec::new()))
         .unwrap();
-    let participant = ros(72);
+    let participant = ros_participant(72);
     let mut last: Option<Value> = None;
     let mut latest = |want: &dyn Fn(&Value) -> bool| -> Value {
         wait_for(Duration::from_secs(10), || {
