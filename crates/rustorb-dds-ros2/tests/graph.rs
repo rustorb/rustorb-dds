@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use rustorb_dds::{DataReader, DynamicData};
+use rustorb_dds::{DataReader, DynamicData, ParticipantConfig};
 use rustorb_dds_ros2::node::{DISCOVERY_INFO_TOPIC, DISCOVERY_INFO_TYPE};
 use rustorb_dds_ros2::{QosProfile, RosParticipant, TypeLibrary, UserData, Value};
 
@@ -19,6 +19,12 @@ fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// A participant on the loopback interface only, as the other tests
+/// (multicast on the other interfaces of CI hosts is unreliable).
+fn ros(domain: u32) -> RosParticipant {
+    RosParticipant::with_config(ParticipantConfig::localhost(domain)).unwrap()
+}
+
 fn string_type() -> rustorb_dds_ros2::MessageType {
     let mut l = TypeLibrary::new();
     l.add_text("std_msgs/msg/String", "string data\n").unwrap();
@@ -28,8 +34,8 @@ fn string_type() -> rustorb_dds_ros2::MessageType {
 #[test]
 fn talk_and_listen() {
     let ty = string_type();
-    let talker = RosParticipant::new(71).unwrap();
-    let listener = RosParticipant::new(71).unwrap();
+    let talker = ros(71);
+    let listener = ros(71);
     let tn = talker.create_node("/demo", "talker").unwrap();
     let ln = listener.create_node("/demo", "listener").unwrap();
     let mut extra = UserData::new();
@@ -126,7 +132,8 @@ fn discovery_info() {
     let ty = string_type();
     let info_type = TypeLibrary::new().message(DISCOVERY_INFO_TYPE).unwrap();
     // What another participant (ROS 2) reads.
-    let ros = rustorb_dds::DomainParticipant::new(72).unwrap();
+    let ros =
+        rustorb_dds::DomainParticipant::with_config(ParticipantConfig::localhost(72)).unwrap();
     let topic = ros
         .create_dynamic_topic(DISCOVERY_INFO_TOPIC, info_type.dynamic_type())
         .unwrap();
@@ -135,7 +142,7 @@ fn discovery_info() {
         .unwrap()
         .create_datareader_with_qos(&topic, QosProfile::TRANSIENT_LOCAL.reader_qos(Vec::new()))
         .unwrap();
-    let participant = RosParticipant::new(72).unwrap();
+    let participant = ros(72);
     let mut last: Option<Value> = None;
     let mut latest = |want: &dyn Fn(&Value) -> bool| -> Value {
         wait_for(Duration::from_secs(10), || {
