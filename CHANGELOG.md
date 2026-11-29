@@ -6,7 +6,13 @@ on the NuGet package (`Rustorb.Dds`) and the gem (`rustorb-dds`), have one
 version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 `python-v0.1.0`. See [docs/release.md](docs/release.md).
 
-## [Unreleased]
+## [0.4.0] - 2026-11-29
+
+Before 1.0 a minor version may change the API: this one changes some
+signatures of `rustorb-rtps` (`SerializedPayload::bytes`,
+`DataFrag::serialized_payload`, `UdpTransport::open_with`, `injector`,
+`ShmTransport::open`) and what `get_key_value` gives on a keyless topic.
+It adds the crate `rustorb-dds-ros2`.
 
 ### Added
 
@@ -22,6 +28,33 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   and `discovered_endpoint`: the writers and readers of other
   participants, with their USER_DATA (`DiscoveredEndpoint`), for instance
   of the writer of a sample (`SampleInfo::writer`).
+
+- Performance measurements (#100): `rustorb-dds-perf` (round-trip latency
+  and throughput in the manner of ddsperf, over UDP, shared memory or
+  loaned samples), the same program for Cyclone DDS and Fast DDS in
+  `bench/`, `bench/run.py` and `bench/report.py`, and the first results
+  in docs/benchmark.md (#101 to #105, #109).
+- Discovery measurements (#106): the `disc` mode of `rustorb-dds-perf`
+  and of the Cyclone DDS and Fast DDS programs, and `bench/discovery.py`,
+  which starts N participants at once (alone or mixed with another
+  implementation) and gives the time until all matched, CPU time, memory
+  and the UDP traffic; the results are in docs/benchmark.md.
+- DDS Security measurements (#107): `bench/run.py --security` and
+  `bench/discovery.py --security` with `none`, `auth` (authentication
+  and access control, nothing protected), `sign` and `encrypt`, for
+  rustorb-dds, Cyclone DDS and Fast DDS; `interop/security/gen.sh` takes
+  the protection kind of discovery, liveliness, metadata and data as a
+  third argument and writes `peer.properties`. The Fast DDS program
+  starts from the default participant QoS of its XML profiles.
+- Language binding measurements (#107): `bench/bindings.py` and a ping
+  in C++, Java, .NET, Python and Ruby (`bench/bindings/`) against the
+  Rust `rustorb-dds-perf pong`; the results are in docs/benchmark.md.
+- OpenDDS and RustDDS measurements (#108): the same program for OpenDDS
+  3.31 (`bench/opendds`, built in the OpenDDS image, measured by the CI
+  job `bench-opendds`) and RustDDS 0.15.1 (`bench/rustdds`, a crate of
+  its own outside the workspace); `bench/run.py --max-rss-mib` stops a
+  side whose resident set grows past the limit (3 GiB by default) and
+  reports the run as killed for memory.
 
 ### Changed
 
@@ -187,34 +220,10 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   `max_samples`): one slower than its pub loses samples instead of
   keeping them all (#110).
 
-### Added
-
-- Performance measurements (#100): `rustorb-dds-perf` (round-trip latency
-  and throughput in the manner of ddsperf, over UDP, shared memory or
-  loaned samples), the same program for Cyclone DDS and Fast DDS in
-  `bench/`, `bench/run.py` and `bench/report.py`, and the first results
-  in docs/benchmark.md (#101 to #105, #109).
-- Discovery measurements (#106): the `disc` mode of `rustorb-dds-perf`
-  and of the Cyclone DDS and Fast DDS programs, and `bench/discovery.py`,
-  which starts N participants at once (alone or mixed with another
-  implementation) and gives the time until all matched, CPU time, memory
-  and the UDP traffic; the results are in docs/benchmark.md.
-- DDS Security measurements (#107): `bench/run.py --security` and
-  `bench/discovery.py --security` with `none`, `auth` (authentication
-  and access control, nothing protected), `sign` and `encrypt`, for
-  rustorb-dds, Cyclone DDS and Fast DDS; `interop/security/gen.sh` takes
-  the protection kind of discovery, liveliness, metadata and data as a
-  third argument and writes `peer.properties`. The Fast DDS program
-  starts from the default participant QoS of its XML profiles.
-- Language binding measurements (#107): `bench/bindings.py` and a ping
-  in C++, Java, .NET, Python and Ruby (`bench/bindings/`) against the
-  Rust `rustorb-dds-perf pong`; the results are in docs/benchmark.md.
-- OpenDDS and RustDDS measurements (#108): the same program for OpenDDS
-  3.31 (`bench/opendds`, built in the OpenDDS image, measured by the CI
-  job `bench-opendds`) and RustDDS 0.15.1 (`bench/rustdds`, a crate of
-  its own outside the workspace); `bench/run.py --max-rss-mib` stops a
-  side whose resident set grows past the limit (3 GiB by default) and
-  reports the run as killed for memory.
+- The NuGet package `Rustorb.Dds` depends on rustorb's `Rustorb.Types`
+  (0.7.1), the `Omg.Types` (`ISequence<T>`, `Sequence<T>`) that the code
+  of `rustorb-idl -bcsharp -Wbdds_only` uses for sequences, without CORBA.
+  The tests no longer reference `Rustorb` (#98).
 
 ### Fixed
 
@@ -232,13 +241,6 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   memory buffer is full" once the reader's ring is full: the message is
   lost on the way like a datagram, and reliable readers get it again
   (#101).
-
-### Changed
-
-- The NuGet package `Rustorb.Dds` depends on rustorb's `Rustorb.Types`
-  (0.7.1), the `Omg.Types` (`ISequence<T>`, `Sequence<T>`) that the code
-  of `rustorb-idl -bcsharp -Wbdds_only` uses for sequences, without CORBA.
-  The tests no longer reference `Rustorb` (#98).
 
 ## [0.3.0] - 2026-11-24
 
