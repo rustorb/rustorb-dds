@@ -37,6 +37,16 @@ int fail(const std::string& why) {
   return 1;
 }
 
+const auto START = std::chrono::steady_clock::now();
+
+// What happened when, on stderr: the tests run the subscriber's stdout
+// into a pipe, so a rare failure is told apart by this
+// (a dispose once never came, in CI).
+void trace(const std::string& what) {
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - START);
+  std::cerr << "[" << ms.count() << " ms] rustorb-dds (C++): " << what << std::endl;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -58,6 +68,7 @@ int main(int argc, char** argv) {
       std::cout << "rustorb-dds (C++): waiting for a subscriber..." << std::endl;
       while (!writer.wait_for_subscriptions(1, dds::core::Duration(1))) {
       }
+      trace("matched " + std::to_string(writer.matched_subscriptions().size()) + " subscription(s)");
       std::this_thread::sleep_for(std::chrono::milliseconds(500));
       dds::core::InstanceHandle two = writer.register_instance(Keyed::Shape(2, 0, ""));
       for (uint32_t i = 1; i <= count; i++) {
@@ -69,8 +80,11 @@ int main(int argc, char** argv) {
       writer.dispose_instance(two);
       writer.unregister_instance(writer.lookup_instance(Keyed::Shape(3, 0, "")));
       std::cout << "rustorb-dds (C++): disposed 2, unregistered 3" << std::endl;
+      trace("disposed 2, unregistered 3");
       writer.wait_for_acknowledgments(dds::core::Duration(30));
       std::cout << "rustorb-dds (C++): all acknowledged" << std::endl;
+      trace("all acknowledged, " + std::to_string(writer.matched_subscriptions().size()) +
+            " subscription(s) matched");
     } else if (role == "sub") {
       int timeout = argc > 4 ? std::stoi(argv[4]) : 3600;
       auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout);
@@ -82,9 +96,16 @@ int main(int argc, char** argv) {
       uint32_t got = 0;
       std::map<uint32_t, uint32_t> last;
       bool disposed = false, no_writers = false;
+      int32_t matched = -1;
       while (got < count || !disposed || !no_writers) {
+        auto m = reader.subscription_matched_status();
+        if (m.current_count() != matched) {
+          matched = m.current_count();
+          trace("matched " + std::to_string(matched) + " publication(s), " + std::to_string(m.total_count()) +
+                " in all");
+        }
         if (std::chrono::steady_clock::now() >= deadline)
-          return fail("got " + std::to_string(got) + " of " + std::to_string(count) + " samples, disposed " +
+          return fail("lost " + std::to_string(reader.sample_lost_status().total_count()) + ", " + "got " + std::to_string(got) + " of " + std::to_string(count) + " samples, disposed " +
                       std::to_string(disposed) + ", no writers " + std::to_string(no_writers));
         if (!reader.wait_for_data(dds::core::Duration::from_millisecs(200))) continue;
         for (const auto& s : reader.take()) {
@@ -99,6 +120,8 @@ int main(int argc, char** argv) {
             // An invalid sample has the key fields of its instance.
             InstanceState state = s.info().state().instance_state();
             std::cout << "rustorb-dds (C++): id " << d.id() << " is " << state.to_ulong() << std::endl;
+            trace("id " + std::to_string(d.id()) + " is " + std::to_string(state.to_ulong()) + " after " +
+                  std::to_string(got) + " samples");
             disposed |= d.id() == 2 && state == InstanceState::not_alive_disposed();
             no_writers |= d.id() == 3 && state == InstanceState::not_alive_no_writers();
           }
