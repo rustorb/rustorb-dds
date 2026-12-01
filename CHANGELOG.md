@@ -6,6 +6,15 @@ on the NuGet package (`Rustorb.Dds`) and the gem (`rustorb-dds`), have one
 version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 `python-v0.1.0`. See [docs/release.md](docs/release.md).
 
+## [Unreleased]
+
+### Changed
+
+- rustorb-cdr, rustorb-typesupport and rustorb-core (rustorb-dds-corba)
+  0.6 -> 0.8. With rustorb-typesupport 0.8 an array of a primitive type is
+  written and read in one go instead of an element at a time
+  (rustorb/rustorb#216, #112); the octets on the wire are the same.
+
 ## [0.4.0] - 2026-11-29
 
 Before 1.0 a minor version may change the API: this one changes some
