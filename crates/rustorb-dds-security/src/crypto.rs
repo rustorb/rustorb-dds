@@ -338,9 +338,15 @@ impl Cipher {
         self.0.seal(iv, aad, buf)
     }
 
-    fn open(&self, iv: &[u8; 12], aad: &[u8], buf: &mut [u8], tag: &[u8; 16]) -> Result<(), Error> {
+    fn open_to(
+        &self,
+        iv: &[u8; 12],
+        aad: &[u8],
+        src: &[u8],
+        tag: &[u8; 16],
+    ) -> Result<Vec<u8>, Error> {
         self.0
-            .open(iv, aad, buf, tag)
+            .open_to(iv, aad, src, tag)
             .map_err(|_| Error::new("the authentication tag does not verify"))
     }
 
@@ -909,16 +915,17 @@ impl Decoder {
         ))
     }
 
-    /// Checks the MACs of `footer` and decrypts `data` in place.
+    /// Checks the MACs of `footer` over `data` and gives it decrypted
+    /// (or as it is, when only authenticated).
     fn open(
         &self,
         header: &CryptoHeader,
         aad: &[u8],
-        data: &mut [u8],
+        data: &[u8],
         footer: &CryptoFooter,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<u8>, Error> {
         let Some(keys) = self.keys(header)? else {
-            return Ok(());
+            return Ok(data.to_vec());
         };
         let iv = header.iv();
         let mac = |d: &[u8]| {
@@ -930,11 +937,13 @@ impl Decoder {
                 keys.sender.mac(&iv, &all)
             }
         };
-        if self.kind.encrypts() {
-            keys.sender.open(&iv, aad, data, &footer.common_mac)?;
+        let plain = if self.kind.encrypts() {
+            keys.sender.open_to(&iv, aad, data, &footer.common_mac)?
         } else if mac(data) != footer.common_mac {
             return Err(Error::new("the common MAC does not verify"));
-        }
+        } else {
+            data.to_vec()
+        };
         if let Some(r) = &keys.receiver {
             let id = keys.receiver_id;
             let (_, mac) = footer
@@ -946,7 +955,7 @@ impl Decoder {
                 return Err(Error::new("the receiver-specific MAC does not verify"));
             }
         }
-        Ok(())
+        Ok(plain)
     }
 
     /// decode_serialized_payload: the plain payload of what
@@ -954,7 +963,7 @@ impl Decoder {
     pub fn decode_payload(&self, b: &[u8]) -> Result<Vec<u8>, Error> {
         let header = CryptoHeader::read(b)?;
         let rest = &b[CryptoHeader::LEN..];
-        let (mut data, rest) = if self.kind.encrypts() {
+        let (data, rest) = if self.kind.encrypts() {
             if rest.len() < 4 {
                 return Err(Error::new("the CryptoContent is cut short"));
             }
@@ -962,18 +971,17 @@ impl Decoder {
             if rest.len() < 4 + n {
                 return Err(Error::new("the CryptoContent is cut short"));
             }
-            (rest[4..4 + n].to_vec(), &rest[4 + n..])
+            (&rest[4..4 + n], &rest[4 + n..])
         } else {
             // The footer has no receiver-specific MACs: 20 octets.
             if rest.len() < 20 {
                 return Err(Error::new("the CryptoFooter is cut short"));
             }
             let n = rest.len() - 20;
-            (rest[..n].to_vec(), &rest[n..])
+            (&rest[..n], &rest[n..])
         };
         let (footer, _) = CryptoFooter::read(rest)?;
-        self.open(&header, &[], &mut data, &footer)?;
-        Ok(data)
+        self.open(&header, &[], data, &footer)
     }
 
     /// decode_datawriter_submessage and decode_datareader_submessage: from
@@ -986,20 +994,20 @@ impl Decoder {
         }
         let header = CryptoHeader::read(prefix.body)?;
         let (inner, rest) = read_submessage(rest)?;
-        let mut data = if self.kind.encrypts() {
+        let data = if self.kind.encrypts() {
             if inner.id != SEC_BODY {
                 return Err(Error::new("no SEC_BODY after the SEC_PREFIX"));
             }
-            content(inner.body)?.to_vec()
+            content(inner.body)?
         } else {
-            inner.whole.to_vec()
+            inner.whole
         };
         let (postfix, rest) = read_submessage(rest)?;
         if postfix.id != SEC_POSTFIX {
             return Err(Error::new("no SEC_POSTFIX"));
         }
         let (footer, _) = CryptoFooter::read(postfix.body)?;
-        self.open(&header, &[], &mut data, &footer)?;
+        let data = self.open(&header, &[], data, &footer)?;
         Ok(Decoded {
             plain: data,
             rest_offset: b.len() - rest.len(),
@@ -1019,13 +1027,13 @@ impl Decoder {
         }
         let aad_on = prefix.flags & prefix_flag::AAD != 0;
         let header = CryptoHeader::read(prefix.body)?;
-        let (mut body, footer) = if self.kind.encrypts() {
+        let (body, footer) = if self.kind.encrypts() {
             let (inner, rest) = read_submessage(rest)?;
             if inner.id != SEC_BODY {
                 return Err(Error::new("no SEC_BODY after the SRTPS_PREFIX"));
             }
             let (postfix, _) = read_submessage(rest)?;
-            (content(inner.body)?.to_vec(), postfix)
+            (content(inner.body)?, postfix)
         } else {
             // The submessages up to the SRTPS_POSTFIX.
             let mut at = rest;
@@ -1033,7 +1041,7 @@ impl Decoder {
             loop {
                 let (s, r) = read_submessage(at)?;
                 if s.id == SRTPS_POSTFIX {
-                    break (rest[..n].to_vec(), s);
+                    break (&rest[..n], s);
                 }
                 n += s.whole.len();
                 at = r;
@@ -1044,7 +1052,7 @@ impl Decoder {
         }
         let (f, _) = CryptoFooter::read(footer.body)?;
         let aad: &[u8] = if aad_on { &b[..RTPS_HEADER] } else { &[] };
-        self.open(&header, aad, &mut body, &f)?;
+        let body = self.open(&header, aad, body, &f)?;
         let mut out = Vec::with_capacity(body.len() + RTPS_HEADER);
         if aad_on {
             out.extend_from_slice(&b[..RTPS_HEADER]);

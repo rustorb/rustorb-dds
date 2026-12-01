@@ -26,6 +26,13 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   burst of small DATA_FRAGs (#127).
 - `WriterProxy::missing` (what an ACKNACK asks for) goes over the changes
   held once, instead of once for each sequence number (#127).
+- DDS Security: on x86-64 processors with AVX-512 VAES and VPCLMULQDQ,
+  AES-GCM's counter mode and GHASH take sixteen blocks at a time (the
+  round keys expanded with AES-NI), and a payload or submessage is
+  decrypted straight from the received octets instead of from a copy.
+  AES-256-GCM of 64 KiB went from 13.6 to 7.0 µs and GMAC from 4.8 to
+  3.4 µs; reliable 64 KiB throughput with encryption went from 5.7 to
+  6.5–7.1 Gbit/s in the container, at or above Cyclone DDS's (#119).
 
 ## [0.4.0] - 2026-11-29
 

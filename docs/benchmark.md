@@ -167,6 +167,16 @@ bench/discovery.py --peers rustorb,cyclonedds,fastdds --mixed '' \
 | 64 KiB | 360（前 645〜698） | 551（前 763〜840） | 452 | 450 | 490 | 542 |
 
   64 KiB のスループットは署名 6.5 Gbit/s、暗号化 4.5 Gbit/s（Cyclone 4.7 と 4.5）。暗号化の往復がまだ Cyclone より長いのは、AES の CTR（RustCrypto の aes と ctr、64 KiB に約 18 µs）が残るため。認証だけのときの往復は Security なしと同じになった（64 KiB 192 µs）が、64 KiB のスループットはまだ 10.4 → 9.1 Gbit/s。
+- 2026-12-01、AVX-512 の VAES と VPCLMULQDQ がある CPU では、CTR を VAES で 16 ブロックずつ、GHASH を VPCLMULQDQ で 16 ブロックずつ（H^16〜H^1 の積をまとめて 1 回だけ簡約）計算するようにした。復号は受け取った octet から新しいバッファへ直接書き、先に写すことをやめた。AES-256 の 64 KiB で GCM が 13.6 → 7.0 µs、GMAC が 4.8 → 3.4 µs。[bench/results/2026-12-01-container-security](../bench/results/2026-12-01-container-security/report.md)（同じ回の Cyclone DDS と比べる。この回はマシン全体が 11-27 の回と違うので、前の表とは並べない）:
+
+| | rustorb none | rustorb sign | rustorb encrypt | Cyclone none | Cyclone sign | Cyclone encrypt |
+|---|---:|---:|---:|---:|---:|---:|
+| 往復 4 KiB（µs） | 79 | 88 | 95 | 74 | 90 | 96 |
+| 往復 64 KiB（µs） | 168 | 301 | 321 | 158 | 207 | 215 |
+| スループット 4 KiB（Gbit/s） | 4.3 | 3.4 | 2.8 | 2.9 | 1.4 | 1.4 |
+| スループット 64 KiB（Gbit/s） | 12.7 | 7.6 | 6.5 | 12.3 | 6.1 | 6.4 |
+
+  スループットはどの大きさでも Cyclone DDS と同じか上になった。64 KiB の往復は、署名・暗号化でまだ Cyclone より約 100 µs 長い。暗号の計算は 1 往復で 8 回（送り手で payload と DATA_FRAG のサブメッセージ、受け手でその検査）、合わせて 30〜60 µs ほどで、残りは計算以外にある。パケットの記録（暗号化、ping と pong の 1 回ずつ）では、6 個の datagram を送り終えるまでが 24 → 38 µs、最後の datagram を受けてから返事の最初の datagram までが 67 → 103 µs 伸びている。→ #119
 - discovery（handshake を含めて、すべてマッチするまで）: 測り始めたとき、rustorb-dds は 10 者で約 0.5 s かかっていた。相手の SPDP より先に届いた handshake の要求を捨てていて、送り手が 500 ms 後に送り直すまで待っていたため。いまは、その要求を相手を見つけるまで取っておいて、見つけたらすぐ答える（参加者 256 まで、相手ごとに最後の 1 つ）。直したあとは 10 者で 84〜95 ms、20 者で 283〜384 ms。Cyclone DDS は 2 者でも約 330 ms、10 者 530〜710 ms、20 者 1.5 s。Fast DDS は 10 者で約 1.1 s、20 者の署名・暗号化では 3 回とも 20 s のうちにすべてはマッチしなかった。
 - handshake の通信量は rustorb-dds と Cyclone DDS が同じくらい（20 者の暗号化で 5.6 MiB と 6.4 MiB）、Fast DDS は約 110 MiB（すべてはマッチしないまま送り直し続けた）。
 - 1 プロセスの最大 RSS は、Security で rustorb-dds が 6 → 8 MiB、Cyclone DDS が 8 → 13 MiB、Fast DDS が 16 → 22〜29 MiB。
