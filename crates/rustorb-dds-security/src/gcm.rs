@@ -324,7 +324,7 @@ mod vaes {
                 }
                 // The IV in octets 0-11 of each block, zeros in 12-15.
                 let mut ivs = [0u8; 64];
-                for b in ivs.chunks_exact_mut(16) {
+                for b in ivs.as_chunks_mut::<16>().0 {
                     b[..12].copy_from_slice(iv);
                 }
                 let ivs = _mm512_loadu_si512(ivs.as_ptr().cast());
@@ -332,7 +332,7 @@ mod vaes {
                 // each block, to octets 12-15 big-endian, and zeros the
                 // rest.
                 let mut swap = [0x80u8; 64];
-                for b in swap.chunks_exact_mut(16) {
+                for b in swap.as_chunks_mut::<16>().0 {
                     b[12..].copy_from_slice(&[15, 14, 13, 12]);
                 }
                 let swap = _mm512_loadu_si512(swap.as_ptr().cast());
@@ -630,7 +630,7 @@ mod clmul {
                     ks[j] = _mm512_loadu_si512(kb.as_ptr().cast());
                 }
                 let mut y = y;
-                for c in data.chunks_exact(256) {
+                for c in data.as_chunks::<256>().0 {
                     let p = c.as_ptr();
                     let mut a = _mm512_setzero_si512();
                     let mut b = _mm512_setzero_si512();
