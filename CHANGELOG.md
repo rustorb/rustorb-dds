@@ -14,6 +14,18 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   0.6 -> 0.8. With rustorb-typesupport 0.8 an array of a primitive type is
   written and read in one go instead of an element at a time
   (rustorb/rustorb#216, #112); the octets on the wire are the same.
+- A reliable reader asks a RustDDS writer (vendor id `0x0112`) for a
+  change with fragments missing as a whole, in the ACKNACK, instead of
+  for the fragments with NACK_FRAG, and while changes keep coming does not
+  ask for those beyond the highest one that came: RustDDS 0.15 sends again
+  the fragments of a NACK_FRAG at about 8 KiB every 10 ms but whole
+  changes at full speed, and announces in its HEARTBEATs changes it has
+  not sent yet (`ReliableReader::ask_whole_changes`, #127).
+- On Linux, a UDP receive thread takes a burst of small datagrams up to
+  16 at a time (`recvmmsg`), so that a socket fills more slowly during a
+  burst of small DATA_FRAGs (#127).
+- `WriterProxy::missing` (what an ACKNACK asks for) goes over the changes
+  held once, instead of once for each sequence number (#127).
 
 ## [0.4.0] - 2026-11-29
 

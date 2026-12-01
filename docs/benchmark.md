@@ -383,6 +383,28 @@ OpenDDS の reader（vendor id `0x0103`）への HEARTBEAT は、firstSN を rea
 - best-effort の RustDDS の sub は、相変わらず速い pub からの標本をため続ける（16 KiB 以上で 3 GiB を超えて止められた）。
 - OpenDDS の writer も rustorb-dds の multicast の受け口へ送っていた。CI の `bench-opendds`（同じ runner、a5a563b のあとの 248b286）では、OpenDDS → rustorb の best-effort のスループットが 64 KiB で 5.4 → 9.1 Gbit/s、1 MiB で 8.1 → 15.6 Gbit/s になった。rustorb → OpenDDS の reliable の 1 MiB は 1.4 → 2.3 Gbit/s。reliable の往復（0.7〜2.5 ms、#124）は変わらない。
 
+### RustDDS → rustorb、#127 のあと（コンテナ）
+
+[bench/results/2026-12-01-container-rustdds-3](../bench/results/2026-12-01-container-rustdds-3/report.md)（このコンテナ、1 秒の warm-up のあと 5 秒、3 回の中央値）。
+
+RustDDS → rustorb の reliable が 64 KiB 以上で止まっていたのは、rustorb-dds の受信ソケットが溢れたあとの送り直しが遅かったため。RustDDS どうしでも 1 回に 2,600 datagram ほど溢れているが、RustDDS の reader は欠けた標本を ACKNACK で丸ごと求め、RustDDS の writer は丸ごとならすぐに送り直す。rustorb-dds の reader は断片の欠けた標本を NACK_FRAG で求めていて、パケットの記録では RustDDS はそれを 10 ms に約 8 KiB しか送り直さなかった。さらに RustDDS は HEARTBEAT でまだ送っていない標本も約 20 個先まで知らせるので、rustorb-dds の reader はそれも求め、RustDDS は届いている標本を丸ごと送り直していた（止まっているあいだに届く DATA_FRAG のほぼすべてが重複）。
+
+- RustDDS の writer（vendor id `0x0112`）には、断片の欠けた標本も ACKNACK で丸ごと求め、NACK_FRAG は送らない。標本が届き続けているあいだ（前の HEARTBEAT から新しいものが届いた）は、届いた最も大きい番号より先を求めない（`ReliableReader::ask_whole_changes`）。
+- Linux では、受信スレッドが小さな datagram の続けざまを `recvmmsg` で 16 個ずつ受ける。
+- ACKNACK で求める番号を出す `WriterProxy::missing` は、持っている標本を番号ごとに調べ直していた（1 回に最大 256 × 標本数）。1 回なめるだけにした。直す前の profile では受信スレッドの 24% がここだった。
+
+reliable のスループット（Mbit/s）:
+
+| size | RustDDS → rustorb 前（11-27） | 後 | RustDDS どうし（後と同じ回） |
+|---:|---:|---:|---:|
+| 16 KiB | 2,040 | 2,779 | 2,904 |
+| 64 KiB | 0.0 | 900 | 3,054 |
+| 256 KiB | 50.8 | 2,001 | 3,131 |
+| 1 MiB | 365.7 | 1,579 | 156 |
+
+- 64 KiB は回ごとの揺れが大きい（同じ回で 0.7〜4 Gbit/s）。溢れる量しだいで送り直しを待つ時間が変わる。Linux の `net.core.rmem_max` を上げて受信バッファを大きくする（このコンテナでは 4 MiB → 32 MiB で 2.8 Gbit/s、溢れなし）のが確実。
+- rustorb → RustDDS と rustorb どうしは変わらない（揺れの範囲）。
+
 ## #111・#112 の残り（コンテナ）
 
 2026-11-27、コンテナで rustorb-dds-perf を直す前（main、681207f）と後で交互に測った（同じマシンの騒がしさを打ち消すため。数値は回ごとの中央値の幅）。Cyclone DDS 0.10.4 も同じ回に測った。

@@ -518,6 +518,8 @@ fn receive_loop(socket: &UdpSocket, channel: Channel, stop: &AtomicBool, sink: &
     // tells it: received straight into a buffer of its size rather than
     // copied out of `buf` (#112).
     let mut next = 0;
+    #[cfg(target_os = "linux")]
+    let mut batch = Batch::default();
     while !stop.load(Ordering::Relaxed) {
         let got = if next > 0 {
             receive_sized(socket, next)
@@ -545,6 +547,17 @@ fn receive_loop(socket: &UdpSocket, channel: Channel, stop: &AtomicBool, sink: &
                 if !sink.deliver(d, waiting == 0 || large) {
                     return;
                 }
+                // A burst of small datagrams (a large sample in small
+                // fragments, as RustDDS sends it) is taken many at a
+                // time, so that the socket is drained faster than it
+                // fills (#127).
+                #[cfg(target_os = "linux")]
+                if waiting > 0 && waiting < INLINE_SIZE {
+                    next = 0;
+                    if !batch.drain(socket, channel, sink) {
+                        return;
+                    }
+                }
             }
             Err(e) => {
                 next = 0;
@@ -561,6 +574,119 @@ fn receive_loop(socket: &UdpSocket, channel: Channel, stop: &AtomicBool, sink: &
             }
         }
     }
+}
+
+/// The most datagrams taken with one `recvmmsg` (#127).
+#[cfg(target_os = "linux")]
+const BATCH: usize = 16;
+
+/// The buffers of `recvmmsg`, made at the first burst.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Batch {
+    bufs: Vec<Vec<u8>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Batch {
+    /// Takes the datagrams waiting on `socket`, without waiting for more,
+    /// and delivers them. Returns `false` once the receiving side is gone.
+    fn drain(&mut self, socket: &UdpSocket, channel: Channel, sink: &Sink) -> bool {
+        if self.bufs.is_empty() {
+            self.bufs = (0..BATCH).map(|_| vec![0u8; MAX_DATAGRAM]).collect();
+        }
+        loop {
+            let got = match receive_many(socket, &mut self.bufs) {
+                Ok(got) => got,
+                Err(_) => return true,
+            };
+            let n = got.len();
+            for (i, (len, source)) in got.into_iter().enumerate() {
+                let Some(source) = source else { continue };
+                let data = self.bufs[i][..len].to_vec();
+                let large = len >= INLINE_SIZE;
+                let d = Datagram {
+                    channel,
+                    source,
+                    data,
+                };
+                if !sink.deliver(d, large) {
+                    return false;
+                }
+            }
+            if n < BATCH {
+                return true;
+            }
+        }
+    }
+}
+
+/// Receives up to `bufs.len()` datagrams that are waiting, without
+/// waiting (`recvmmsg` with `MSG_DONTWAIT`): their lengths and senders
+/// (`None` for a sender that is not IPv4, which cannot happen here).
+#[cfg(target_os = "linux")]
+fn receive_many(
+    socket: &UdpSocket,
+    bufs: &mut [Vec<u8>],
+) -> io::Result<Vec<(usize, Option<SocketAddr>)>> {
+    use std::os::fd::AsRawFd;
+    let n = bufs.len();
+    let mut iovs: Vec<libc::iovec> = bufs
+        .iter_mut()
+        .map(|b| libc::iovec {
+            iov_base: b.as_mut_ptr().cast(),
+            iov_len: b.len(),
+        })
+        .collect();
+    // SAFETY: sockaddr_storage and mmsghdr are plain C structs, for which
+    // all zeros is a valid value.
+    let mut addrs: Vec<libc::sockaddr_storage> = vec![unsafe { std::mem::zeroed() }; n];
+    let mut hdrs: Vec<libc::mmsghdr> = (0..n)
+        .map(|i| {
+            let mut h: libc::mmsghdr = unsafe { std::mem::zeroed() };
+            h.msg_hdr.msg_name = addrs[i..].as_mut_ptr().cast();
+            h.msg_hdr.msg_namelen =
+                std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            h.msg_hdr.msg_iov = iovs[i..].as_mut_ptr();
+            h.msg_hdr.msg_iovlen = 1;
+            h
+        })
+        .collect();
+    // SAFETY: each header points to its own address and its own iovec,
+    // which point to buffers of the given lengths; all outlive the call.
+    let r = unsafe {
+        libc::recvmmsg(
+            socket.as_raw_fd(),
+            hdrs.as_mut_ptr(),
+            n as libc::c_uint,
+            libc::MSG_DONTWAIT,
+            std::ptr::null_mut(),
+        )
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let out = hdrs
+        .iter()
+        .zip(&addrs)
+        .take(r as usize)
+        .map(|(h, a)| {
+            let source = if a.ss_family == libc::AF_INET as libc::sa_family_t {
+                // SAFETY: the system wrote a sockaddr_in into the storage,
+                // which is large enough and aligned for any address.
+                let a =
+                    unsafe { &*(a as *const libc::sockaddr_storage).cast::<libc::sockaddr_in>() };
+                Some(SocketAddr::V4(SocketAddrV4::new(
+                    Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)),
+                    u16::from_be(a.sin_port),
+                )))
+            } else {
+                None
+            };
+            (h.msg_len as usize, source)
+        })
+        .collect();
+    Ok(out)
 }
 
 /// Receives a datagram of `size` octets into a buffer of that size.

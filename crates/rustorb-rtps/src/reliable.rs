@@ -1002,6 +1002,17 @@ struct WriterProxy {
     /// yet answered.
     heartbeat_frags: BTreeMap<SequenceNumber, FragmentNumber>,
     last_heartbeat_frag: Option<Count>,
+    /// Changes partly in are asked for whole, with ACKNACK, and not
+    /// with NACK_FRAG; while changes keep coming, what is not below the
+    /// highest one that came is not asked for. See
+    /// [`ReliableReader::ask_whole_changes`].
+    whole_changes: bool,
+    /// The highest sequence number of which something came.
+    highest_received: SequenceNumber,
+    /// Whether something new came since the last HEARTBEAT.
+    flowing: bool,
+    /// Whether something new came between the last two HEARTBEATs.
+    flowed: bool,
 }
 
 impl WriterProxy {
@@ -1073,6 +1084,12 @@ impl WriterProxy {
             || !self.heartbeat_frags.is_empty()
     }
 
+    /// Notes that something new of `sn` came.
+    fn received(&mut self, sn: SequenceNumber) {
+        self.highest_received = self.highest_received.max(sn);
+        self.flowing = true;
+    }
+
     /// Whether `sn` (at or after `next_expected`) is known.
     fn has(&self, sn: SequenceNumber) -> bool {
         self.pending.range(..=sn).any(|(k, e)| match e {
@@ -1084,12 +1101,43 @@ impl WriterProxy {
     /// Missing sequence numbers, from `next_expected` up to what the
     /// writer has, at most 256 of them. A change of which some fragments
     /// are in is not missing: its other fragments are asked for with
-    /// NACK_FRAG (8.4.14.1).
+    /// NACK_FRAG (8.4.14.1), unless `whole_changes`.
+    ///
+    /// One pass over `pending` in order, rather than [`Self::has`] for
+    /// each number: with many changes pending (a burst with drops) and a
+    /// HEARTBEAT with nearly every message, that was most of the receive
+    /// thread's time (#127).
     fn missing(&self) -> Vec<SequenceNumber> {
         let mut out = Vec::new();
+        let max = if self.whole_changes && self.flowed {
+            // The rest is most likely on its way.
+            self.available_max
+                .min(SequenceNumber(self.highest_received.0 - 1))
+        } else {
+            self.available_max
+        };
+        let last = SequenceNumber(max.0.min(self.next_expected.0 + 255));
+        if last < self.next_expected {
+            return out;
+        }
+        let mut known = self.pending.range(..=last).peekable();
+        // Every number from `next_expected` up to this one is known, as
+        // far as the entries taken from `known` so far tell.
+        let mut covered = SequenceNumber(self.next_expected.0 - 1);
         let mut sn = self.next_expected;
-        while sn <= self.available_max && sn.0 < self.next_expected.0 + 256 {
-            if !self.has(sn) && !self.fragments.contains(sn) {
+        while sn <= last {
+            while let Some(&(&k, e)) = known.peek() {
+                if k > sn {
+                    break;
+                }
+                let end = match e {
+                    Pending::Change(_) => k,
+                    Pending::Irrelevant(end) => *end,
+                };
+                covered = covered.max(end);
+                known.next();
+            }
+            if sn > covered && (self.whole_changes || !self.fragments.contains(sn)) {
                 out.push(sn);
             }
             sn.0 += 1;
@@ -1151,9 +1199,34 @@ impl ReliableReader {
             fragments: Reassembler::new(self.config.reassembly, Keep::Lowest),
             heartbeat_frags: BTreeMap::new(),
             last_heartbeat_frag: None,
+            whole_changes: false,
+            highest_received: SequenceNumber(0),
+            flowing: false,
+            flowed: false,
         });
         p.unicast = unicast;
         p.multicast = multicast;
+    }
+
+    /// Has the reader ask `writer` for a change of which some fragments
+    /// are missing as a whole, in the ACKNACK, rather than for those
+    /// fragments with NACK_FRAG (which 8.4.14.1 allows: the writer may
+    /// send any of the change again). While changes keep coming from
+    /// it, a HEARTBEAT is answered only with what is missing below the
+    /// highest change that came; the rest is asked for once nothing new
+    /// came between two HEARTBEATs.
+    ///
+    /// For RustDDS writers (0.15 at least). Seen on the wire, they send
+    /// again the fragments a NACK_FRAG asks for at about 8 KiB every
+    /// 10 ms but whole changes at full speed, and announce in their
+    /// HEARTBEATs about 20 changes they have not sent yet. Asking for
+    /// those made them send changes twice, and a burst lost to the
+    /// socket's buffer took seconds to repair fragment by fragment
+    /// (rustorb-dds#127).
+    pub fn ask_whole_changes(&mut self, writer: &Guid) {
+        if let Some(p) = self.writers.get_mut(writer) {
+            p.whole_changes = true;
+        }
     }
 
     /// Unmatches a writer (`matched_writer_remove`).
@@ -1200,6 +1273,7 @@ impl ReliableReader {
         if sn < p.next_expected || p.has(sn) {
             return Vec::new();
         }
+        p.received(sn);
         match p.fragments.add(writer, d, timestamp) {
             Some(c) => self.handle_change(c),
             None => Vec::new(),
@@ -1215,6 +1289,7 @@ impl ReliableReader {
         if sn < p.next_expected || p.has(sn) {
             return out;
         }
+        p.received(sn);
         p.fragments.remove(sn);
         p.heartbeat_frags.remove(&sn);
         p.pending.insert(sn, Pending::Change(c));
@@ -1254,6 +1329,7 @@ impl ReliableReader {
             return out;
         }
         p.last_heartbeat = Some(h.count);
+        p.flowed = std::mem::take(&mut p.flowing);
         p.mark_irrelevant(p.next_expected, SequenceNumber(h.first_sn.0 - 1));
         p.available_max = p.available_max.max(h.last_sn);
         p.drain(&mut out);
@@ -1348,6 +1424,9 @@ impl ReliableReader {
                 if let Some(set) = set {
                     nacks.entry(sn).or_insert(set);
                 }
+            }
+            if p.whole_changes {
+                nacks.clear();
             }
             for (sn, set) in nacks {
                 self.nackfrag_count = self.nackfrag_count.wrapping_add(1);
@@ -1464,6 +1543,66 @@ mod tests {
             }
         }
         got
+    }
+
+    /// `WriterProxy::missing` (one pass) gives what asking `has` for
+    /// each number gives, for pending changes and irrelevant ranges in
+    /// many arrangements (#127).
+    #[test]
+    fn missing_matches_has_for_each_number() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for _ in 0..500 {
+            let start = 1 + next(5) as i64;
+            let mut p = WriterProxy {
+                unicast: Vec::new(),
+                multicast: Vec::new(),
+                next_expected: SequenceNumber(start),
+                pending: BTreeMap::new(),
+                available_max: SequenceNumber(start + next(400) as i64 - 20),
+                last_heartbeat: None,
+                ack_at: None,
+                fragments: Reassembler::new(ReassemblyLimits::default(), Keep::Lowest),
+                heartbeat_frags: BTreeMap::new(),
+                last_heartbeat_frag: None,
+                whole_changes: false,
+                highest_received: SequenceNumber(0),
+                flowing: false,
+                flowed: false,
+            };
+            for _ in 0..next(40) {
+                let k = SequenceNumber(start + next(320) as i64);
+                if next(4) == 0 {
+                    let end = SequenceNumber(k.0 + next(30) as i64);
+                    p.pending.insert(k, Pending::Irrelevant(end));
+                } else {
+                    p.pending.insert(
+                        k,
+                        Pending::Change(Change {
+                            writer: wguid(),
+                            sequence_number: k,
+                            inline_qos: None,
+                            payload: payload(0),
+                            timestamp: None,
+                        }),
+                    );
+                }
+            }
+            let mut naive = Vec::new();
+            let mut sn = p.next_expected;
+            while sn <= p.available_max && sn.0 < p.next_expected.0 + 256 {
+                if !p.has(sn) && !p.fragments.contains(sn) {
+                    naive.push(sn);
+                }
+                sn.0 += 1;
+            }
+            assert_eq!(p.missing(), naive);
+        }
     }
 
     fn acknacks(w: &mut ReliableWriter, out: &[Outgoing], now: Instant) {
@@ -2275,6 +2414,64 @@ mod tests {
         assert_eq!(resent(&out), [3]);
         let got = deliver(&mut r, &out, &[], t);
         assert_eq!(got[0].payload, big(3, 2000));
+    }
+
+    #[test]
+    fn whole_changes_are_asked_for_and_not_what_is_on_its_way() {
+        let t = Instant::now();
+        let mut w = ReliableWriter::new(wguid(), VendorId::UNKNOWN, frag_config());
+        let mut r = ReliableReader::new(rguid(2), VendorId::UNKNOWN, ReaderConfig::default());
+        r.add_writer(wguid(), loc(1), vec![], t);
+        r.ask_whole_changes(&wguid());
+        r.poll(t);
+        w.add_reader(rguid(2), loc(2), vec![]);
+        w.add_change(None, payload(1));
+        w.add_change(None, big(2, 4000));
+        w.add_change(None, big(3, 4000));
+        let out = w.poll(t);
+        // Lost: fragments 3-4 of change 2 and 1-2 of change 3.
+        let got = deliver(&mut r, &out, &[2, 6], t);
+        assert_eq!(got.len(), 1);
+        // 2 is asked for whole, with no NACK_FRAG. 3, the highest that
+        // came, is taken to be still on its way.
+        let s = subs(&r.poll(t));
+        assert_eq!(s.len(), 1, "{s:?}");
+        let Submessage::AckNack(a) = &s[0] else {
+            panic!("{s:?}")
+        };
+        assert_eq!(a.reader_sn_state.base(), SequenceNumber(2));
+        assert_eq!(
+            a.reader_sn_state.iter().collect::<Vec<_>>(),
+            [SequenceNumber(2)]
+        );
+        // A HEARTBEAT with nothing new before it: 3 is asked for too.
+        let hb = Heartbeat {
+            final_flag: false,
+            liveliness_flag: false,
+            reader_id: EntityId::UNKNOWN,
+            writer_id: wguid().entity_id,
+            first_sn: SequenceNumber(1),
+            last_sn: SequenceNumber(3),
+            count: Count(1000),
+            group_info: None,
+        };
+        r.handle_heartbeat(wguid(), &hb, t);
+        let acks = r.poll(t);
+        let s = subs(&acks);
+        assert_eq!(s.len(), 1, "{s:?}");
+        let Submessage::AckNack(a) = &s[0] else {
+            panic!("{s:?}")
+        };
+        assert_eq!(
+            a.reader_sn_state.iter().collect::<Vec<_>>(),
+            [SequenceNumber(2), SequenceNumber(3)]
+        );
+        // Both come again whole and are delivered.
+        acknacks(&mut w, &acks, t);
+        let got = deliver(&mut r, &w.poll(t), &[], t);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].payload, big(2, 4000));
+        assert_eq!(got[1].payload, big(3, 4000));
     }
 
     #[test]
