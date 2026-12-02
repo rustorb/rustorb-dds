@@ -50,6 +50,37 @@ static struct {
 
 static const char *mode_name[] = {"ping", "pong", "pub", "sub", "disc"};
 
+#ifdef _WIN32
+/* No clock_gettime and nanosleep: QueryPerformanceCounter, Cyclone DDS's
+ * dds_sleepfor and C11's timespec_get. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#define strtok_r strtok_s
+
+static double now_s(void)
+{
+  static LARGE_INTEGER freq;
+  LARGE_INTEGER c;
+  if (freq.QuadPart == 0)
+    QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&c);
+  return (double)c.QuadPart / (double)freq.QuadPart;
+}
+
+static void sleep_s(double s)
+{
+  if (s <= 0)
+    return;
+  dds_sleepfor((dds_duration_t)(s * 1e9));
+}
+
+static double wall_s(void)
+{
+  struct timespec t;
+  timespec_get(&t, TIME_UTC);
+  return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+#else
 static double now_s(void)
 {
   struct timespec t;
@@ -65,6 +96,14 @@ static void sleep_s(double s)
   while (nanosleep(&t, &t) == -1 && errno == EINTR) {
   }
 }
+
+static double wall_s(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+#endif
 
 static void die(const char *what, dds_return_t rc)
 {
@@ -485,13 +524,6 @@ static void subscribe(void)
   }
 }
 
-static double wall_s(void)
-{
-  struct timespec t;
-  clock_gettime(CLOCK_REALTIME, &t);
-  return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
-}
-
 /* disc: the seconds from the common start until the participant is
    created and until its writer and reader match those of all the
    participants (its own included); stays to --duration for the others. */
@@ -527,7 +559,12 @@ static void discovery(void)
 int main(int argc, char **argv)
 {
   parse(argc, argv);
+#ifdef _WIN32
+  /* The CRT of Windows takes _IOLBF as full buffering, and rejects size 0. */
+  setvbuf(stdout, NULL, _IONBF, 0);
+#else
   setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
   if (o.mode == DISC) {
     discovery();
     dds_delete(participant);

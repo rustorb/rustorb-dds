@@ -25,6 +25,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "bench"
 BUILD = Path(os.environ.get("BENCH_BUILD", ROOT / "target" / "bench"))
+# Windows: programs end in .exe, and CMake's Visual Studio generator keeps
+# a directory for each configuration.
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
+CMAKE_CONFIG = "Release" if WINDOWS else ""
 
 NAMES = ["rustorb", "rustorb-listener", "cyclonedds", "fastdds", "rustdds", "opendds", "cyclonedds-ddsperf"]
 
@@ -60,7 +65,12 @@ def peak_rss_kib(pid):
     with Python's resident set as its high-water mark, and keeps it across
     exec, so a small program shows the size of the runner instead of its
     own. The runners read this while the program runs, every 50 ms.
+    On Windows, the peak working set (bench/winproc.py).
     """
+    if WINDOWS:
+        import winproc
+
+        return winproc.peak_rss_kib(pid)
     try:
         with open(f"/proc/{pid}/status") as f:
             for line in f:
@@ -155,7 +165,7 @@ class Rustorb(Peer):
         return Cmd(cmd.argv + ["--security", str(sec / "peer.properties")], cmd.env)
 
     def program(self):
-        return ROOT / "target" / "release" / "rustorb-dds-perf"
+        return ROOT / "target" / "release" / ("rustorb-dds-perf" + EXE)
 
     def version(self):
         m = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)
@@ -199,7 +209,8 @@ def cmake_build(source, build):
         ["cmake", "-S", str(source), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release"],
         check=True, stdout=subprocess.DEVNULL,
     )
-    subprocess.run(["cmake", "--build", str(build), "-j"], check=True, stdout=subprocess.DEVNULL)
+    config = ["--config", CMAKE_CONFIG] if CMAKE_CONFIG else []
+    subprocess.run(["cmake", "--build", str(build), "-j"] + config, check=True, stdout=subprocess.DEVNULL)
 
 
 class CycloneDds(Peer):
@@ -217,7 +228,7 @@ class CycloneDds(Peer):
         cmake_build(BENCH / "cyclonedds", BUILD / "cyclonedds")
 
     def program(self):
-        return BUILD / "cyclonedds" / "perf"
+        return BUILD / "cyclonedds" / CMAKE_CONFIG / ("perf" + EXE)
 
     def version(self):
         return dpkg_version("cyclonedds-dev")
@@ -229,13 +240,17 @@ class CycloneDds(Peer):
 
     def secure(self, cmd, sec):
         env = dict(cmd.env)
-        env["CYCLONEDDS_URI"] = env.get("CYCLONEDDS_URI", "") + f",file://{sec / 'cyclonedds.xml'}"
+        env["CYCLONEDDS_URI"] = env.get("CYCLONEDDS_URI", "") + f",file://{(sec / 'cyclonedds.xml').as_posix()}"
         return Cmd(cmd.argv, env)
 
 
 def cyclone_env(transport):
     """The configuration: shared memory through iceoryx (iox-roudi must
     run; bench/run.py starts it) or not."""
+    if transport != "shm" and os.environ.get("BENCH_CYCLONEDDS_NO_SHM"):
+        # A Cyclone DDS built without iceoryx (Windows) does not know the
+        # element SharedMemory at all.
+        return {"CYCLONEDDS_URI": "<CycloneDDS><Domain></Domain></CycloneDDS>"}
     shm = "true" if transport == "shm" else "false"
     return {
         "CYCLONEDDS_URI": (

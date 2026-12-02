@@ -116,7 +116,8 @@ for f in governance permissions; do
   q smime -sign -in $f.xml -text -out $f.p7s -signer permissions_ca.pem -inkey permissions_ca_key.pem
 done
 
-d=$(pwd)
+# On Windows (Git's sh), C:/... for the programs, not /c/...
+d=$(pwd -W 2>/dev/null || pwd)
 cat > rustorb.properties <<P
 dds.sec.auth.identity_ca=file:$d/identity_ca.pem
 dds.sec.auth.identity_certificate=file:$d/rustorb_cert.pem

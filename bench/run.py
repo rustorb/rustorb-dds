@@ -37,15 +37,26 @@ BENCH = ROOT / "bench"
 sys.path.insert(0, str(BENCH))
 import peers  # noqa: E402
 
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import threading
+
+    import winproc  # noqa: E402
+
 LATENCY_SIZES = [1 << e for e in range(5, 21)]  # 32 B to 1 MiB
 THROUGHPUT_SIZES = [32, 256, 1024, 4096, 16384, 65536, 262144, 1048576]
 
 
 def cpu_sets(pin):
     """The CPUs of the two sides: halves of those this process may use."""
-    if not pin or not hasattr(os, "sched_getaffinity"):
+    if not pin:
         return None, None
-    cpus = sorted(os.sched_getaffinity(0))
+    if hasattr(os, "sched_getaffinity"):
+        cpus = sorted(os.sched_getaffinity(0))
+    elif WINDOWS:
+        cpus = list(range(os.cpu_count() or 1))
+    else:
+        return None, None
     if len(cpus) < 2:
         return None, None
     half = len(cpus) // 2
@@ -62,6 +73,14 @@ class Proc:
         self.over = False
         full_env = dict(os.environ)
         full_env.update(env or {})
+        self.usage = None
+        self.status = None
+        self.out = ""
+        self.peak_kib = None
+        self.log = log
+        if WINDOWS:
+            self._start_windows(argv, full_env, cpus)
+            return
 
         def pre():
             os.setsid()
@@ -77,14 +96,61 @@ class Proc:
             text=True,
             preexec_fn=pre,
         )
-        self.usage = None
-        self.status = None
-        self.out = ""
-        self.peak_kib = None
+
+    def _start_windows(self, argv, env, cpus):
+        """Popen without fork: the CPUs are set right after the start, the
+        output is read by a thread, and the CPU time and the peak working
+        set come from a handle kept until the end (winproc)."""
+        self.p = subprocess.Popen(
+            argv,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        self.handle = winproc.open_process(self.p.pid)
+        if cpus and self.handle:
+            winproc.set_affinity(self.handle, cpus)
+        self.chunks = []
+        self.reader = threading.Thread(target=lambda: self.chunks.append(self.p.stdout.read()), daemon=True)
+        self.reader.start()
+
+    def _wait_windows(self, timeout, also):
+        deadline = time.monotonic() + timeout
+        killed = False
+        while self.p.poll() is None:
+            for p in (self, *also):
+                p.sample()
+            if time.monotonic() > deadline:
+                self.kill()
+                self.p.wait()
+                killed = True
+                break
+            time.sleep(0.05)
+        self.reader.join(10)
+        if killed:
+            self.chunks.append(f"\n[bench] killed after {timeout:.0f} s\n")
+        if self.handle:
+            self.usage = winproc.usage(self.handle)
+            peak = winproc.peak_kib(self.handle)
+            if peak is not None:
+                self.peak_kib = max(peak, self.peak_kib or 0)
+            winproc.close(self.handle)
+            self.handle = None
+        self.status = self.p.returncode
+        self.out = "".join(c for c in self.chunks if c)
+        self.log.write(f"$ {' '.join(self.argv)}\n{self.out}\n[exit {self.status}]\n")
+        return self.status
 
     def sample(self):
         """Reads the largest resident set so far, while it runs."""
-        peak = peers.peak_rss_kib(self.p.pid)
+        if WINDOWS:
+            peak = winproc.peak_kib(self.handle) if self.handle and self.p.poll() is None else None
+        else:
+            peak = peers.peak_rss_kib(self.p.pid)
         if peak is not None:
             self.peak_kib = peak
             if self.max_kib and peak > self.max_kib and not self.over:
@@ -96,6 +162,8 @@ class Proc:
     def wait(self, timeout, also=()):
         """Waits for the end, reading its memory and that of `also` (the
         other side, still running) meanwhile."""
+        if WINDOWS:
+            return self._wait_windows(timeout, also)
         deadline = time.monotonic() + timeout
         chunks = []
         os.set_blocking(self.p.stdout.fileno(), False)
@@ -128,6 +196,12 @@ class Proc:
         return self.status
 
     def kill(self):
+        if WINDOWS:
+            try:
+                self.p.kill()
+            except OSError:
+                pass
+            return
         try:
             os.killpg(self.p.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -292,6 +366,8 @@ def machine(available):
                 break
     except OSError:
         pass
+    if WINDOWS and "cpu" not in info:
+        info["cpu"] = winproc.cpu_name()
     info["container"] = Path("/.dockerenv").exists() or bool(os.environ.get("CLAUDE_CODE_REMOTE"))
     try:
         info["rustorb_dds_commit"] = subprocess.run(
