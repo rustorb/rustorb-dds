@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-02T12:24:20+00:00",
+  "host": "damiandeallende",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.12.10",
+  "cpus": 16,
+  "cpu": "AMD Ryzen 7 260 w/ Radeon 780M Graphics",
+  "container": false,
+  "rustorb_dds_commit": "7b1d23a",
+  "peers": {
+    "rustorb": "0.4.0",
+    "rustorb-listener": "0.4.0",
+    "cyclonedds": null,
+    "cyclonedds-ddsperf": null
+  },
+  "args": {
+    "peers": "rustorb,rustorb-listener,cyclonedds,cyclonedds-ddsperf",
+    "kinds": "latency,throughput",
+    "transports": "",
+    "reliability": "reliable,best-effort",
+    "sizes": null,
+    "warmup": 1.0,
+    "duration": 5.0,
+    "repeat": 3,
+    "domain": 42,
+    "interop": true,
+    "only": null,
+    "security": "",
+    "max_rss_mib": 3072,
+    "no_pin": false
+  }
+}
