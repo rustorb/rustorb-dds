@@ -33,6 +33,13 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   AES-256-GCM of 64 KiB went from 13.6 to 7.0 µs and GMAC from 4.8 to
   3.4 µs; reliable 64 KiB throughput with encryption went from 5.7 to
   6.5–7.1 Gbit/s in the container, at or above Cyclone DDS's (#119).
+- DDS Security: with VAES and VPCLMULQDQ, AES-GCM encrypts and decrypts
+  in one pass over the data, GHASH of each 256 octets taken as they are
+  encrypted or before they are decrypted, and a sealed payload or
+  submessage is written straight into the message being built; AES-GMAC
+  checks or signs as it copies. Before, the data was copied, encrypted and
+  hashed in separate passes. AES-256-GCM of 64 KiB of data not in the
+  cache went from 11.0 to 7.8 µs (#119).
 
 ## [0.4.0] - 2026-11-29
 

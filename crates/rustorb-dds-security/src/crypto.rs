@@ -334,8 +334,9 @@ impl Cipher {
         Cipher(Box::new(Gcm::new(key)))
     }
 
-    fn seal(&self, iv: &[u8; 12], aad: &[u8], buf: &mut [u8]) -> [u8; 16] {
-        self.0.seal(iv, aad, buf)
+    /// Encrypts `src` onto the end of `out`: the tag.
+    fn seal_to(&self, iv: &[u8; 12], aad: &[u8], src: &[u8], out: &mut Vec<u8>) -> [u8; 16] {
+        self.0.seal_to(iv, aad, src, out)
     }
 
     fn open_to(
@@ -353,6 +354,11 @@ impl Cipher {
     /// AES-GMAC: GCM with nothing to encrypt and `data` authenticated.
     fn mac(&self, iv: &[u8; 12], data: &[u8]) -> [u8; 16] {
         self.0.mac(iv, data)
+    }
+
+    /// [`Self::mac`] of `src`, copied onto the end of `out`.
+    fn mac_to(&self, iv: &[u8; 12], src: &[u8], out: &mut Vec<u8>) -> [u8; 16] {
+        self.0.mac_to(iv, src, out)
     }
 }
 
@@ -558,25 +564,31 @@ impl Encoder {
         }
     }
 
-    /// Encrypts or signs `plain` in place; the footer with the MACs of
-    /// each receiver's specific key.
+    /// Encrypts `plain` onto the end of `out`, or copies it there and
+    /// signs it, in one pass where the processor allows; the footer with
+    /// the MACs of each receiver's specific key.
     fn seal(
         &self,
         u: &Use,
         aad: &[u8],
-        data: &mut [u8],
+        plain: &[u8],
+        out: &mut Vec<u8>,
         receivers: &[&KeyMaterial],
     ) -> CryptoFooter {
         let iv = u.header.iv();
         let common_mac = match &u.cipher {
-            None => [0; 16],
-            Some(c) if self.kind.encrypts() => c.seal(&iv, aad, data),
+            None => {
+                out.extend_from_slice(plain);
+                [0; 16]
+            }
+            Some(c) if self.kind.encrypts() => c.seal_to(&iv, aad, plain, out),
             Some(c) => {
                 if aad.is_empty() {
-                    c.mac(&iv, data)
+                    c.mac_to(&iv, plain, out)
                 } else {
+                    out.extend_from_slice(plain);
                     let mut all = aad.to_vec();
-                    all.extend_from_slice(data);
+                    all.extend_from_slice(plain);
                     c.mac(&iv, &all)
                 }
             }
@@ -616,10 +628,7 @@ impl Encoder {
         if self.kind.encrypts() {
             out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         }
-        // Sealed where it lies in `out`: one copy of the payload.
-        let at = out.len();
-        out.extend_from_slice(payload);
-        let footer = self.seal(&u, &[], &mut out[at..], &[]);
+        let footer = self.seal(&u, &[], payload, &mut out, &[]);
         footer.write(&mut out);
         out
     }
@@ -643,9 +652,7 @@ impl Encoder {
             out.extend_from_slice(&((submessage.len() + 4) as u16).to_le_bytes());
             out.extend_from_slice(&(submessage.len() as u32).to_be_bytes());
         }
-        let at = out.len();
-        out.extend_from_slice(submessage);
-        let footer = self.seal(&u, &[], &mut out[at..], receivers);
+        let footer = self.seal(&u, &[], submessage, &mut out, receivers);
         let mut f = Vec::with_capacity(footer.len());
         footer.write(&mut f);
         put_submessage(&mut out, SEC_POSTFIX, 0, &f);
@@ -703,14 +710,15 @@ impl Encoder {
             flags & (prefix_flag::AAD | prefix_flag::PSK),
             &h,
         );
-        let footer = self.seal(&u, aad, &mut body, receivers);
         if self.kind.encrypts() {
-            let mut b = (body.len() as u32).to_be_bytes().to_vec();
-            b.extend_from_slice(&body);
-            put_submessage(&mut out, SEC_BODY, 0, &b);
-        } else {
-            out.extend_from_slice(&body);
+            // SEC_BODY: its header, the CryptoContent's length, then the
+            // body, encrypted into place.
+            out.push(SEC_BODY);
+            out.push(1);
+            out.extend_from_slice(&((body.len() + 4) as u16).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
         }
+        let footer = self.seal(&u, aad, &body, &mut out, receivers);
         let mut f = Vec::with_capacity(footer.len());
         footer.write(&mut f);
         put_submessage(&mut out, SRTPS_POSTFIX, 0, &f);
@@ -939,6 +947,13 @@ impl Decoder {
         };
         let plain = if self.kind.encrypts() {
             keys.sender.open_to(&iv, aad, data, &footer.common_mac)?
+        } else if aad.is_empty() {
+            // Checked as it is copied.
+            let mut plain = Vec::with_capacity(data.len());
+            if keys.sender.mac_to(&iv, data, &mut plain) != footer.common_mac {
+                return Err(Error::new("the common MAC does not verify"));
+            }
+            plain
         } else if mac(data) != footer.common_mac {
             return Err(Error::new("the common MAC does not verify"));
         } else {
