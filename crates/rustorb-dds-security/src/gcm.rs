@@ -100,17 +100,47 @@ impl Gcm {
         buf: &mut [u8],
         tag: &Tag,
     ) -> Result<(), BadTag> {
-        let t = self.tag(iv, aad, buf);
-        // In constant time.
-        if t.iter().zip(tag).fold(0u8, |d, (a, b)| d | (a ^ b)) != 0 {
+        if !same(&self.tag(iv, aad, buf), tag) {
             return Err(BadTag);
         }
         self.ctr(iv, buf);
         Ok(())
     }
 
+    /// Encrypts `src` onto the end of `out`, authenticating `aad` too:
+    /// the tag. Where there are VAES and VPCLMULQDQ, the ciphertext is
+    /// written and hashed in the same pass over the data.
+    pub(crate) fn seal_to(&self, iv: &[u8; 12], aad: &[u8], src: &[u8], out: &mut Vec<u8>) -> Tag {
+        let at = out.len();
+        #[cfg(target_arch = "x86_64")]
+        if let (Some(k), GhashKey::Clmul(p)) = (&self.vaes, &self.ghash)
+            && p.wide()
+        {
+            out.reserve(src.len());
+            let n = src.len() / 256 * 256;
+            let mut y = [0u8; 16];
+            p.absorb(&mut y, aad);
+            let dst = &mut out.spare_capacity_mut()[..src.len()];
+            p.crypt_wide::<true>(k, iv, 2, &mut y, &src[..n], &mut dst[..n]);
+            k.ctr_to(
+                iv,
+                2u32.wrapping_add((n / 16) as u32),
+                &src[n..],
+                &mut dst[n..],
+            );
+            // SAFETY: `crypt_wide` and `ctr_to` initialized the
+            // `src.len()` octets after `at`.
+            unsafe { out.set_len(at + src.len()) };
+            p.absorb(&mut y, &out[at + n..]);
+            return self.finish(iv, p.finish(&y, &lengths(aad.len(), src.len())));
+        }
+        out.extend_from_slice(src);
+        self.seal(iv, aad, &mut out[at..])
+    }
+
     /// Like [`Self::open`], from `src` (the ciphertext) into a new
-    /// buffer, without a copy first where counter mode uses VAES.
+    /// buffer, without a copy first where counter mode uses VAES, and in
+    /// one pass over the data where there is VPCLMULQDQ too.
     pub(crate) fn open_to(
         &self,
         iv: &[u8; 12],
@@ -118,12 +148,37 @@ impl Gcm {
         src: &[u8],
         tag: &Tag,
     ) -> Result<Vec<u8>, BadTag> {
+        let mut out = Vec::with_capacity(src.len());
+        #[cfg(target_arch = "x86_64")]
+        if let (Some(k), GhashKey::Clmul(p)) = (&self.vaes, &self.ghash)
+            && p.wide()
+        {
+            let n = src.len() / 256 * 256;
+            let mut y = [0u8; 16];
+            p.absorb(&mut y, aad);
+            let dst = &mut out.spare_capacity_mut()[..src.len()];
+            p.crypt_wide::<false>(k, iv, 2, &mut y, &src[..n], &mut dst[..n]);
+            p.absorb(&mut y, &src[n..]);
+            let t = self.finish(iv, p.finish(&y, &lengths(aad.len(), src.len())));
+            if !same(&t, tag) {
+                // What was decrypted is dropped unread.
+                return Err(BadTag);
+            }
+            k.ctr_to(
+                iv,
+                2u32.wrapping_add((n / 16) as u32),
+                &src[n..],
+                &mut dst[n..],
+            );
+            // SAFETY: `crypt_wide` and `ctr_to` initialized the first
+            // `src.len()` octets.
+            unsafe { out.set_len(src.len()) };
+            return Ok(out);
+        }
         let t = self.tag(iv, aad, src);
-        // In constant time.
-        if t.iter().zip(tag).fold(0u8, |d, (a, b)| d | (a ^ b)) != 0 {
+        if !same(&t, tag) {
             return Err(BadTag);
         }
-        let mut out = Vec::with_capacity(src.len());
         #[cfg(target_arch = "x86_64")]
         if let Some(k) = &self.vaes {
             k.ctr_to(iv, 2, src, out.spare_capacity_mut());
@@ -141,12 +196,38 @@ impl Gcm {
         self.tag(iv, data, &[])
     }
 
+    /// [`Self::mac`] of `src`, copied onto the end of `out` in the same
+    /// pass where there is VPCLMULQDQ.
+    pub(crate) fn mac_to(&self, iv: &[u8; 12], src: &[u8], out: &mut Vec<u8>) -> Tag {
+        #[cfg(target_arch = "x86_64")]
+        if let GhashKey::Clmul(p) = &self.ghash
+            && p.wide()
+        {
+            let at = out.len();
+            out.reserve(src.len());
+            let n = src.len() / 256 * 256;
+            let mut y = [0u8; 16];
+            p.copy_wide(&mut y, &src[..n], &mut out.spare_capacity_mut()[..n]);
+            // SAFETY: `copy_wide` initialized the `n` octets after `at`.
+            unsafe { out.set_len(at + n) };
+            out.extend_from_slice(&src[n..]);
+            p.absorb(&mut y, &src[n..]);
+            return self.finish(iv, p.finish(&y, &lengths(src.len(), 0)));
+        }
+        out.extend_from_slice(src);
+        self.mac(iv, src)
+    }
+
     /// E(K, J0) xor GHASH(H, A, C, len(A) || len(C)), J0 = IV || 1.
     fn tag(&self, iv: &[u8; 12], aad: &[u8], ciphertext: &[u8]) -> Tag {
-        let mut lens = [0u8; 16];
-        lens[..8].copy_from_slice(&((aad.len() as u64) * 8).to_be_bytes());
-        lens[8..].copy_from_slice(&((ciphertext.len() as u64) * 8).to_be_bytes());
-        let s = self.ghash.hash(&[aad, ciphertext], &lens);
+        let s = self
+            .ghash
+            .hash(&[aad, ciphertext], &lengths(aad.len(), ciphertext.len()));
+        self.finish(iv, s)
+    }
+
+    /// The tag from the GHASH `s`: E(K, J0) xor `s`.
+    fn finish(&self, iv: &[u8; 12], s: [u8; 16]) -> Tag {
         let mut j0 = [counter_block(iv, 1)];
         self.aes.encrypt_blocks(&mut j0);
         let mut t = [0u8; 16];
@@ -172,6 +253,19 @@ impl Gcm {
             AesKey::A256(k) => Ctr32Be::inner_iv_init(k, &iv).apply_keystream_partial(buf.into()),
         }
     }
+}
+
+/// The lengths block: len(A) || len(C) in bits.
+fn lengths(aad: usize, text: usize) -> [u8; 16] {
+    let mut lens = [0u8; 16];
+    lens[..8].copy_from_slice(&((aad as u64) * 8).to_be_bytes());
+    lens[8..].copy_from_slice(&((text as u64) * 8).to_be_bytes());
+    lens
+}
+
+/// Whether two tags are the same, in constant time.
+fn same(a: &Tag, b: &Tag) -> bool {
+    a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 fn counter_block(iv: &[u8; 12], counter: u32) -> Block {
@@ -313,67 +407,15 @@ mod vaes {
             dst: *mut u8,
             len: usize,
         ) {
-            let n = self.rounds;
             // SAFETY: unaligned loads and stores of whole registers within
-            // the `len` octets at `src` and `dst` (the caller's promise),
-            // the local arrays and the round keys.
+            // the `len` octets at `src` and `dst` (the caller's promise)
+            // and the local array.
             unsafe {
-                let mut k = [_mm512_setzero_si512(); 15];
-                for (r, key) in k.iter_mut().enumerate().take(n + 1) {
-                    *key = _mm512_broadcast_i32x4(_mm_loadu_si128(self.rk[r].as_ptr().cast()));
-                }
-                // The IV in octets 0-11 of each block, zeros in 12-15.
-                let mut ivs = [0u8; 64];
-                for b in ivs.as_chunks_mut::<16>().0 {
-                    b[..12].copy_from_slice(iv);
-                }
-                let ivs = _mm512_loadu_si512(ivs.as_ptr().cast());
-                // Moves the counter, a little-endian dword at octet 12 of
-                // each block, to octets 12-15 big-endian, and zeros the
-                // rest.
-                let mut swap = [0x80u8; 64];
-                for b in swap.as_chunks_mut::<16>().0 {
-                    b[12..].copy_from_slice(&[15, 14, 13, 12]);
-                }
-                let swap = _mm512_loadu_si512(swap.as_ptr().cast());
-                let c = counter as i32;
-                // Block j of a register holds counter + j in dword 3.
-                let mut ctr = _mm512_set_epi32(
-                    c.wrapping_add(3),
-                    0,
-                    0,
-                    0,
-                    c.wrapping_add(2),
-                    0,
-                    0,
-                    0,
-                    c.wrapping_add(1),
-                    0,
-                    0,
-                    0,
-                    c,
-                    0,
-                    0,
-                    0,
-                );
-                let four = _mm512_set_epi32(4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0);
-                let block = |ctr: __m512i| _mm512_or_si512(_mm512_shuffle_epi8(ctr, swap), ivs);
+                let mut s = Stream::new(self, iv, counter);
                 let mut at = 0;
                 while at < len {
                     let n_here = (len - at).min(256);
-                    let mut v = [_mm512_setzero_si512(); 4];
-                    for x in v.iter_mut() {
-                        *x = _mm512_xor_si512(block(ctr), k[0]);
-                        ctr = _mm512_add_epi32(ctr, four);
-                    }
-                    for key in &k[1..n] {
-                        for x in v.iter_mut() {
-                            *x = _mm512_aesenc_epi128(*x, *key);
-                        }
-                    }
-                    for x in v.iter_mut() {
-                        *x = _mm512_aesenclast_epi128(*x, k[n]);
-                    }
+                    let v = s.next();
                     if n_here == 256 {
                         for (i, x) in v.iter().enumerate() {
                             let d = _mm512_loadu_si512(src.add(at + 64 * i).cast());
@@ -393,6 +435,101 @@ mod vaes {
                     }
                     at += n_here;
                 }
+            }
+        }
+    }
+
+    /// The key stream from a counter block, 256 octets at a time. Only in
+    /// functions with the target features of [`Keys::ctr_vaes`].
+    pub(super) struct Stream {
+        k: [__m512i; 15],
+        rounds: usize,
+        ivs: __m512i,
+        swap: __m512i,
+        ctr: __m512i,
+        four: __m512i,
+    }
+
+    impl Stream {
+        /// From the counter block `iv || counter`.
+        #[inline(always)]
+        pub(super) unsafe fn new(keys: &Keys, iv: &[u8; 12], counter: u32) -> Stream {
+            let n = keys.rounds;
+            // SAFETY: AVX-512 and VAES register operations, enabled by the
+            // caller; unaligned loads of the round keys and local arrays.
+            unsafe {
+                let mut k = [_mm512_setzero_si512(); 15];
+                for (r, key) in k.iter_mut().enumerate().take(n + 1) {
+                    *key = _mm512_broadcast_i32x4(_mm_loadu_si128(keys.rk[r].as_ptr().cast()));
+                }
+                // The IV in octets 0-11 of each block, zeros in 12-15.
+                let mut ivs = [0u8; 64];
+                for b in ivs.as_chunks_mut::<16>().0 {
+                    b[..12].copy_from_slice(iv);
+                }
+                let ivs = _mm512_loadu_si512(ivs.as_ptr().cast());
+                // Moves the counter, a little-endian dword at octet 12 of
+                // each block, to octets 12-15 big-endian, and zeros the
+                // rest.
+                let mut swap = [0x80u8; 64];
+                for b in swap.as_chunks_mut::<16>().0 {
+                    b[12..].copy_from_slice(&[15, 14, 13, 12]);
+                }
+                let swap = _mm512_loadu_si512(swap.as_ptr().cast());
+                let c = counter as i32;
+                // Block j of a register holds counter + j in dword 3.
+                let ctr = _mm512_set_epi32(
+                    c.wrapping_add(3),
+                    0,
+                    0,
+                    0,
+                    c.wrapping_add(2),
+                    0,
+                    0,
+                    0,
+                    c.wrapping_add(1),
+                    0,
+                    0,
+                    0,
+                    c,
+                    0,
+                    0,
+                    0,
+                );
+                let four = _mm512_set_epi32(4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0);
+                Stream {
+                    k,
+                    rounds: n,
+                    ivs,
+                    swap,
+                    ctr,
+                    four,
+                }
+            }
+        }
+
+        /// The next 256 octets of key stream: sixteen blocks.
+        #[inline(always)]
+        pub(super) unsafe fn next(&mut self) -> [__m512i; 4] {
+            let n = self.rounds;
+            // SAFETY: AVX-512 and VAES register operations, enabled by the
+            // caller.
+            unsafe {
+                let mut v = [_mm512_setzero_si512(); 4];
+                for x in v.iter_mut() {
+                    let b = _mm512_or_si512(_mm512_shuffle_epi8(self.ctr, self.swap), self.ivs);
+                    *x = _mm512_xor_si512(b, self.k[0]);
+                    self.ctr = _mm512_add_epi32(self.ctr, self.four);
+                }
+                for key in &self.k[1..n] {
+                    for x in v.iter_mut() {
+                        *x = _mm512_aesenc_epi128(*x, *key);
+                    }
+                }
+                for x in v.iter_mut() {
+                    *x = _mm512_aesenclast_epi128(*x, self.k[n]);
+                }
+                v
             }
         }
     }
@@ -541,36 +678,56 @@ mod clmul {
         }
 
         pub(super) fn hash(&self, parts: &[&[u8]], last: &[u8; 16]) -> [u8; 16] {
+            let mut y = [0u8; 16];
+            for part in parts {
+                self.absorb(&mut y, part);
+            }
+            self.finish(&y, last)
+        }
+
+        /// Whether [`Self::copy_wide`] and [`Self::crypt_wide`] may be
+        /// called.
+        pub(super) fn wide(&self) -> bool {
+            self.wide
+        }
+
+        /// POLYVAL from the state `y` (zeros at first) over `data`,
+        /// padded with zeros to whole blocks.
+        pub(super) fn absorb(&self, y: &mut [u8; 16], data: &[u8]) {
             // SAFETY: Powers exist only where `available` held.
-            unsafe { self.hash_clmul(parts, last) }
+            unsafe { self.absorb_clmul(y, data) }
+        }
+
+        /// GHASH from the state `y` with the last block `last` (the
+        /// lengths block).
+        pub(super) fn finish(&self, y: &[u8; 16], last: &[u8; 16]) -> [u8; 16] {
+            let mut y = *y;
+            self.absorb(&mut y, last);
+            y.reverse();
+            y
         }
 
         #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
-        unsafe fn hash_clmul(&self, parts: &[&[u8]], last: &[u8; 16]) -> [u8; 16] {
-            // SAFETY: unaligned loads of 16 octets within the slices,
-            // and of the local arrays.
+        unsafe fn absorb_clmul(&self, state: &mut [u8; 16], mut part: &[u8]) {
+            // SAFETY: unaligned loads of 16 octets within the slice, and
+            // of the local arrays.
             unsafe {
                 let rev = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
                 let load = |p: *const u8| _mm_shuffle_epi8(_mm_loadu_si128(p.cast()), rev);
-                let mut hs = [_mm_setzero_si128(); 8];
-                let mut ks = [_mm_setzero_si128(); 8];
-                for i in 0..8 {
-                    hs[i] = _mm_loadu_si128(self.h[i].as_ptr().cast());
-                    ks[i] = _mm_loadu_si128(self.k[i].as_ptr().cast());
+                let mut y = _mm_loadu_si128(state.as_ptr().cast());
+                if self.wide && part.len() >= 256 {
+                    let n = part.len() / 256 * 256;
+                    y = self.hash_wide(y, &part[..n]);
+                    part = &part[n..];
                 }
-                let mut y = _mm_setzero_si128();
-                let one = |y: __m128i, x: __m128i| {
-                    let (a, b, c) = product(_mm_xor_si128(y, x), hs[0], ks[0]);
-                    reduce(a, b, c)
-                };
-                for part in parts {
-                    let mut part: &[u8] = part;
-                    if self.wide && part.len() >= 256 {
-                        let n = part.len() / 256 * 256;
-                        y = self.hash_wide(y, &part[..n]);
-                        part = &part[n..];
+                let (chunks, rest) = part.as_chunks::<128>();
+                if !chunks.is_empty() {
+                    let mut hs = [_mm_setzero_si128(); 8];
+                    let mut ks = [_mm_setzero_si128(); 8];
+                    for i in 0..8 {
+                        hs[i] = _mm_loadu_si128(self.h[i].as_ptr().cast());
+                        ks[i] = _mm_loadu_si128(self.k[i].as_ptr().cast());
                     }
-                    let (chunks, rest) = part.as_chunks::<128>();
                     for c in chunks {
                         let p = c.as_ptr();
                         let x0 = _mm_xor_si128(y, load(p));
@@ -583,33 +740,41 @@ mod clmul {
                         }
                         y = reduce(a, b, m);
                     }
-                    let (blocks, tail) = rest.as_chunks::<16>();
-                    for c in blocks {
-                        y = one(y, load(c.as_ptr()));
-                    }
-                    if !tail.is_empty() {
-                        let mut b = [0u8; 16];
-                        b[..tail.len()].copy_from_slice(tail);
-                        y = one(y, load(b.as_ptr()));
-                    }
                 }
-                y = one(y, load(last.as_ptr()));
-                let mut out = [0u8; 16];
-                _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_shuffle_epi8(y, rev));
-                out
+                let h1 = _mm_loadu_si128(self.h[0].as_ptr().cast());
+                let k1 = _mm_loadu_si128(self.k[0].as_ptr().cast());
+                let one = |y: __m128i, x: __m128i| {
+                    let (a, b, c) = product(_mm_xor_si128(y, x), h1, k1);
+                    reduce(a, b, c)
+                };
+                let (blocks, tail) = rest.as_chunks::<16>();
+                for c in blocks {
+                    y = one(y, load(c.as_ptr()));
+                }
+                if !tail.is_empty() {
+                    let mut b = [0u8; 16];
+                    b[..tail.len()].copy_from_slice(tail);
+                    y = one(y, load(b.as_ptr()));
+                }
+                _mm_storeu_si128(state.as_mut_ptr().cast(), y);
             }
         }
     }
 
-    impl Powers {
-        /// POLYVAL from `y` over `data` (a multiple of 256 octets), sixteen
-        /// blocks at a time: four registers of four blocks, multiplied by
-        /// H^16 .. H^1 lane by lane, summed, the four lanes folded and
-        /// reduced once.
-        #[target_feature(enable = "avx512f,avx512bw,vpclmulqdq,pclmulqdq,ssse3,sse2")]
-        unsafe fn hash_wide(&self, y: __m128i, data: &[u8]) -> __m128i {
-            // SAFETY: unaligned loads of whole registers within `data` and
-            // the local arrays.
+    /// The key powers for sixteen blocks at a time in 512-bit registers,
+    /// and the shuffle that reverses the octets of each block. Only in
+    /// functions with AVX-512 and VPCLMULQDQ.
+    struct Wide {
+        rev: __m512i,
+        ps: [__m512i; 4],
+        ks: [__m512i; 4],
+    }
+
+    impl Wide {
+        #[inline(always)]
+        unsafe fn new(p: &Powers) -> Wide {
+            // SAFETY: AVX-512 register operations, enabled by the caller;
+            // unaligned loads of the local arrays.
             unsafe {
                 let mut rev = [0u8; 64];
                 for (i, r) in rev.iter_mut().enumerate() {
@@ -623,32 +788,149 @@ mod clmul {
                     let mut hb = [0u8; 64];
                     let mut kb = [0u8; 64];
                     for i in 0..4 {
-                        hb[16 * i..16 * i + 16].copy_from_slice(&self.h[15 - 4 * j - i]);
-                        kb[16 * i..16 * i + 16].copy_from_slice(&self.k[15 - 4 * j - i]);
+                        hb[16 * i..16 * i + 16].copy_from_slice(&p.h[15 - 4 * j - i]);
+                        kb[16 * i..16 * i + 16].copy_from_slice(&p.k[15 - 4 * j - i]);
                     }
                     ps[j] = _mm512_loadu_si512(hb.as_ptr().cast());
                     ks[j] = _mm512_loadu_si512(kb.as_ptr().cast());
                 }
+                Wide { rev, ps, ks }
+            }
+        }
+
+        /// POLYVAL from `y` over sixteen blocks, as they lie in memory:
+        /// multiplied by H^16 .. H^1 lane by lane, summed, the four lanes
+        /// folded and reduced once.
+        #[inline(always)]
+        unsafe fn absorb(&self, y: __m128i, x: &[__m512i; 4]) -> __m128i {
+            // SAFETY: AVX-512 and VPCLMULQDQ register operations, enabled
+            // by the caller.
+            unsafe {
+                let mut a = _mm512_setzero_si512();
+                let mut b = _mm512_setzero_si512();
+                let mut m = _mm512_setzero_si512();
+                for j in 0..4 {
+                    let mut x = _mm512_shuffle_epi8(x[j], self.rev);
+                    if j == 0 {
+                        x = _mm512_xor_si512(x, _mm512_zextsi128_si512(y));
+                    }
+                    let xk = _mm512_xor_si512(x, _mm512_shuffle_epi32::<0x0E>(x));
+                    a = _mm512_xor_si512(a, _mm512_clmulepi64_epi128(x, self.ps[j], 0x00));
+                    b = _mm512_xor_si512(b, _mm512_clmulepi64_epi128(x, self.ps[j], 0x11));
+                    m = _mm512_xor_si512(m, _mm512_clmulepi64_epi128(xk, self.ks[j], 0x00));
+                }
+                reduce(fold(a), fold(b), fold(m))
+            }
+        }
+    }
+
+    impl Powers {
+        /// POLYVAL from `y` over `data` (a multiple of 256 octets), sixteen
+        /// blocks at a time.
+        #[target_feature(enable = "avx512f,avx512bw,vpclmulqdq,pclmulqdq,ssse3,sse2")]
+        unsafe fn hash_wide(&self, y: __m128i, data: &[u8]) -> __m128i {
+            // SAFETY: unaligned loads of whole registers within `data`.
+            unsafe {
+                let w = Wide::new(self);
                 let mut y = y;
                 for c in data.as_chunks::<256>().0 {
                     let p = c.as_ptr();
-                    let mut a = _mm512_setzero_si512();
-                    let mut b = _mm512_setzero_si512();
-                    let mut m = _mm512_setzero_si512();
-                    for j in 0..4 {
-                        let mut x =
-                            _mm512_shuffle_epi8(_mm512_loadu_si512(p.add(64 * j).cast()), rev);
-                        if j == 0 {
-                            x = _mm512_xor_si512(x, _mm512_zextsi128_si512(y));
-                        }
-                        let xk = _mm512_xor_si512(x, _mm512_shuffle_epi32::<0x0E>(x));
-                        a = _mm512_xor_si512(a, _mm512_clmulepi64_epi128(x, ps[j], 0x00));
-                        b = _mm512_xor_si512(b, _mm512_clmulepi64_epi128(x, ps[j], 0x11));
-                        m = _mm512_xor_si512(m, _mm512_clmulepi64_epi128(xk, ks[j], 0x00));
+                    let mut x = [_mm512_setzero_si512(); 4];
+                    for (j, x) in x.iter_mut().enumerate() {
+                        *x = _mm512_loadu_si512(p.add(64 * j).cast());
                     }
-                    y = reduce(fold(a), fold(b), fold(m));
+                    y = w.absorb(y, &x);
                 }
                 y
+            }
+        }
+
+        /// Copies `src` (a multiple of 256 octets) to `dst` and absorbs it
+        /// into the state `y`, in one pass. Only where [`Self::wide`].
+        pub(super) fn copy_wide(
+            &self,
+            y: &mut [u8; 16],
+            src: &[u8],
+            dst: &mut [std::mem::MaybeUninit<u8>],
+        ) {
+            assert!(src.len().is_multiple_of(256) && dst.len() >= src.len() && self.wide);
+            // SAFETY: `wide` held; `dst` has room for `src` and does not
+            // overlap it (a shared and a unique borrow).
+            unsafe { self.copy_wide_avx(y, src, dst.as_mut_ptr().cast()) }
+        }
+
+        #[target_feature(enable = "avx512f,avx512bw,vpclmulqdq,pclmulqdq,ssse3,sse2")]
+        unsafe fn copy_wide_avx(&self, state: &mut [u8; 16], src: &[u8], dst: *mut u8) {
+            // SAFETY: unaligned loads and stores of whole registers within
+            // `src` and the `src.len()` octets at `dst`.
+            unsafe {
+                let w = Wide::new(self);
+                let mut y = _mm_loadu_si128(state.as_ptr().cast());
+                for (n, c) in src.as_chunks::<256>().0.iter().enumerate() {
+                    let p = c.as_ptr();
+                    let d = dst.add(256 * n);
+                    let mut x = [_mm512_setzero_si512(); 4];
+                    for (j, x) in x.iter_mut().enumerate() {
+                        *x = _mm512_loadu_si512(p.add(64 * j).cast());
+                        _mm512_storeu_si512(d.add(64 * j).cast(), *x);
+                    }
+                    y = w.absorb(y, &x);
+                }
+                _mm_storeu_si128(state.as_mut_ptr().cast(), y);
+            }
+        }
+
+        /// Counter mode from `iv || counter` over `src` (a multiple of 256
+        /// octets) into `dst`, absorbing the ciphertext into the state
+        /// `y`: what goes out when `SEAL`, what comes in otherwise. One
+        /// pass. Only where [`Self::wide`] and [`super::vaes::available`].
+        pub(super) fn crypt_wide<const SEAL: bool>(
+            &self,
+            keys: &super::vaes::Keys,
+            iv: &[u8; 12],
+            counter: u32,
+            y: &mut [u8; 16],
+            src: &[u8],
+            dst: &mut [std::mem::MaybeUninit<u8>],
+        ) {
+            assert!(src.len().is_multiple_of(256) && dst.len() >= src.len() && self.wide);
+            // SAFETY: `wide` held, and `available` for `keys` to exist;
+            // `dst` has room for `src` and does not overlap it.
+            unsafe {
+                self.crypt_wide_avx::<SEAL>(keys, iv, counter, y, src, dst.as_mut_ptr().cast())
+            }
+        }
+
+        #[target_feature(enable = "avx512f,avx512bw,vaes,aes,vpclmulqdq,pclmulqdq,ssse3,sse2")]
+        unsafe fn crypt_wide_avx<const SEAL: bool>(
+            &self,
+            keys: &super::vaes::Keys,
+            iv: &[u8; 12],
+            counter: u32,
+            state: &mut [u8; 16],
+            src: &[u8],
+            dst: *mut u8,
+        ) {
+            // SAFETY: unaligned loads and stores of whole registers within
+            // `src` and the `src.len()` octets at `dst`.
+            unsafe {
+                let w = Wide::new(self);
+                let mut s = super::vaes::Stream::new(keys, iv, counter);
+                let mut y = _mm_loadu_si128(state.as_ptr().cast());
+                for (n, c) in src.as_chunks::<256>().0.iter().enumerate() {
+                    let p = c.as_ptr();
+                    let d = dst.add(256 * n);
+                    let k = s.next();
+                    let mut x = [_mm512_setzero_si512(); 4];
+                    let mut o = [_mm512_setzero_si512(); 4];
+                    for j in 0..4 {
+                        x[j] = _mm512_loadu_si512(p.add(64 * j).cast());
+                        o[j] = _mm512_xor_si512(x[j], k[j]);
+                        _mm512_storeu_si512(d.add(64 * j).cast(), o[j]);
+                    }
+                    y = w.absorb(y, if SEAL { &o } else { &x });
+                }
+                _mm_storeu_si128(state.as_mut_ptr().cast(), y);
             }
         }
     }
@@ -800,11 +1082,22 @@ mod tests {
                 assert_eq!(buf, want, "ciphertext, {n} octets");
                 assert_eq!(tag, want_tag, "tag, {n} octets");
                 assert_eq!(g.open_to(&iv, &aad, &buf, &tag).unwrap(), data);
+                let mut bad = tag;
+                bad[15] ^= 0x80;
+                assert!(g.open_to(&iv, &aad, &buf, &bad).is_err());
+                // Onto the end of what is already there.
+                let mut out = b"head".to_vec();
+                assert_eq!(g.seal_to(&iv, &aad, &data, &mut out), want_tag);
+                assert_eq!(&out[..4], b"head");
+                assert_eq!(&out[4..], &want[..], "seal_to, {n} octets");
                 g.open(&iv, &aad, &mut buf, &tag).unwrap();
                 assert_eq!(buf, data);
                 // GMAC: everything as additional data.
                 let (_, want_mac) = reference(&key, &iv, &data, &[]);
                 assert_eq!(g.mac(&iv, &data), want_mac, "GMAC, {n} octets");
+                let mut out = b"head".to_vec();
+                assert_eq!(g.mac_to(&iv, &data, &mut out), want_mac);
+                assert_eq!(&out[4..], &data[..], "mac_to, {n} octets");
             }
         }
     }
@@ -842,6 +1135,23 @@ mod tests {
             assert_eq!(fast.seal(&iv, b"x", &mut a), soft.seal(&iv, b"x", &mut b));
             assert_eq!(a, b);
             assert_eq!(fast.mac(&iv, &data), soft.mac(&iv, &data));
+            // Without the one-pass paths, with and without VAES.
+            for no_vaes in [false, true] {
+                if no_vaes {
+                    soft.vaes = None;
+                }
+                let (mut c, mut d) = (Vec::new(), Vec::new());
+                let t = fast.seal_to(&iv, b"x", &data, &mut c);
+                assert_eq!(soft.seal_to(&iv, b"x", &data, &mut d), t);
+                assert_eq!(c, d);
+                assert_eq!(soft.open_to(&iv, b"x", &c, &t).unwrap(), data);
+                let (mut e, mut f) = (Vec::new(), Vec::new());
+                assert_eq!(
+                    fast.mac_to(&iv, &data, &mut e),
+                    soft.mac_to(&iv, &data, &mut f)
+                );
+                assert_eq!(e, f);
+            }
         }
     }
 

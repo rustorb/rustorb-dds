@@ -177,6 +177,16 @@ bench/discovery.py --peers rustorb,cyclonedds,fastdds --mixed '' \
 | スループット 64 KiB（Gbit/s） | 12.7 | 7.6 | 6.5 | 12.3 | 6.1 | 6.4 |
 
   スループットはどの大きさでも Cyclone DDS と同じか上になった。64 KiB の往復は、署名・暗号化でまだ Cyclone より約 100 µs 長い。暗号の計算は 1 往復で 8 回（送り手で payload と DATA_FRAG のサブメッセージ、受け手でその検査）、合わせて 30〜60 µs ほどで、残りは計算以外にある。パケットの記録（暗号化、ping と pong の 1 回ずつ）では、6 個の datagram を送り終えるまでが 24 → 38 µs、最後の datagram を受けてから返事の最初の datagram までが 67 → 103 µs 伸びている。→ #119
+- 2026-12-02、VAES と VPCLMULQDQ がある CPU では、暗号化（CTR）と GHASH を 256 octet ごとに 1 回のなめで行うようにした（送り手は平文を読んで暗号文を送信用バッファへ書きながらその暗号文を GHASH、受け手は暗号文を GHASH しながら復号）。署名（GMAC）も、送信用バッファへ写しながら、受け手は検査しながら写す。それまでは写す、CTR、GHASH と別々に 2〜3 回データをなめていた。AES-256 の 64 KiB（キャッシュにないデータ）で暗号化が 11.0 → 7.8 µs。[bench/results/2026-12-02-container-security](../bench/results/2026-12-02-container-security/report.md)（同じ回の Cyclone DDS と比べる）:
+
+| | rustorb none | rustorb sign | rustorb encrypt | Cyclone none | Cyclone sign | Cyclone encrypt |
+|---|---:|---:|---:|---:|---:|---:|
+| 往復 4 KiB（µs） | 75 | 80 | 79 | 62 | 83 | 80 |
+| 往復 64 KiB（µs） | 157 | 268 | 275 | 126 | 188 | 189 |
+| スループット 4 KiB（Gbit/s） | 4.9 | 3.5 | 2.8 | 2.8 | 1.6 | 1.6 |
+| スループット 64 KiB（Gbit/s） | 11.3 | 7.2 | 6.7 | 13.7 | 6.2 | 5.8 |
+
+  64 KiB の往復の Cyclone との差は約 80 µs（12-01 の回は約 100 µs）。ただしこのコンテナは回ごとのばらつきが大きく、同じ 2 つのプログラムを交互に測った比べ合いでは、往復の中央値の違いはばらつき（200 µs 前後と 280 µs 前後の 2 つの山）に埋もれた。速い山では暗号化の上乗せ（Security なしとの差）が約 60 µs で、Cyclone の約 63 µs と同じくらい。残る差は、Security なしでの差（#112）と、遅い山に入る回の多さにある。→ #119
 - discovery（handshake を含めて、すべてマッチするまで）: 測り始めたとき、rustorb-dds は 10 者で約 0.5 s かかっていた。相手の SPDP より先に届いた handshake の要求を捨てていて、送り手が 500 ms 後に送り直すまで待っていたため。いまは、その要求を相手を見つけるまで取っておいて、見つけたらすぐ答える（参加者 256 まで、相手ごとに最後の 1 つ）。直したあとは 10 者で 84〜95 ms、20 者で 283〜384 ms。Cyclone DDS は 2 者でも約 330 ms、10 者 530〜710 ms、20 者 1.5 s。Fast DDS は 10 者で約 1.1 s、20 者の署名・暗号化では 3 回とも 20 s のうちにすべてはマッチしなかった。
 - handshake の通信量は rustorb-dds と Cyclone DDS が同じくらい（20 者の暗号化で 5.6 MiB と 6.4 MiB）、Fast DDS は約 110 MiB（すべてはマッチしないまま送り直し続けた）。
 - 1 プロセスの最大 RSS は、Security で rustorb-dds が 6 → 8 MiB、Cyclone DDS が 8 → 13 MiB、Fast DDS が 16 → 22〜29 MiB。
