@@ -15,7 +15,7 @@ readme.workspace = true
 rustorb-xtypes = { workspace = true }
 rustorb-cdr = { workspace = true }
 # The ORB core of rustorb: TypeCode and Any (MIT OR Apache-2.0).
-rustorb-core = "0.6.0"
+rustorb-core = "0.8.0"
 
 [dev-dependencies]
 # The code rustorb-idl wrote for the Cyclone DDS fixtures uses it.

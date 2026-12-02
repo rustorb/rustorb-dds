@@ -221,6 +221,13 @@ jobs:
             cyclonedds-dev cyclonedds-tools libfastrtps-dev fastddsgen
       - name: Install the Python binding
         run: pip install ./python
+      # The cases use domains up to about 205, whose ports (7400 + 250 *
+      # domain + ...) reach 58,700, inside Linux's default ephemeral range
+      # (32768-60999). A socket another process bound to a random port
+      # there made a case fail with AddrInUse now and then. Ephemeral
+      # ports above all of the cases' ports keep them apart.
+      - name: Ephemeral ports above the domains' ports
+        run: sudo sysctl -w net.ipv4.ip_local_port_range="61000 65535"
       - run: interop/run.sh
         env:
           PYTHON: python

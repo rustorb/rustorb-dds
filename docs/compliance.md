@@ -110,7 +110,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 | SEDP（8.5.4） | ✅ | |
 | Writer Liveliness Protocol（8.4.13） | ✅ | |
 | best-effort と reliable の writer・reader（stateful） | ✅ | HEARTBEAT、ACKNACK、GAP。OpenDDS の reader への HEARTBEAT は firstSN を reader の範囲の始めに据え置き、もうない標本を求められたら GAP で答える（OpenDDS が firstSN に比例して遅くなるため、#124、interop/README.md） |
-| DATA_FRAG、HEARTBEAT_FRAG、NACK_FRAG（8.4.14.1） | ✅ | |
+| DATA_FRAG、HEARTBEAT_FRAG、NACK_FRAG（8.4.14.1） | ✅ | RustDDS の writer には、断片が欠けた標本も NACK_FRAG ではなく ACKNACK で丸ごと求め、標本が届き続けているあいだは届いた最も大きい番号より先を求めない（RustDDS は NACK_FRAG の再送が遅く、まだ送っていない標本も HEARTBEAT で知らせるため、#127） |
 | keyed のトピック、key hash（`PID_KEY_HASH`）、`PID_STATUS_INFO` | ✅ | |
 | `PID_CONTENT_FILTER_PROPERTY`、`PID_RELATED_SAMPLE_IDENTITY`、`PID_TYPE_INFORMATION`、`PID_DATA_REPRESENTATION` など | ✅ | |
 | coherent set（`PID_COHERENT_SET`、`PID_GROUP_*`） | ❌ | PID の定数だけ |

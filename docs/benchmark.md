@@ -167,6 +167,16 @@ bench/discovery.py --peers rustorb,cyclonedds,fastdds --mixed '' \
 | 64 KiB | 360（前 645〜698） | 551（前 763〜840） | 452 | 450 | 490 | 542 |
 
   64 KiB のスループットは署名 6.5 Gbit/s、暗号化 4.5 Gbit/s（Cyclone 4.7 と 4.5）。暗号化の往復がまだ Cyclone より長いのは、AES の CTR（RustCrypto の aes と ctr、64 KiB に約 18 µs）が残るため。認証だけのときの往復は Security なしと同じになった（64 KiB 192 µs）が、64 KiB のスループットはまだ 10.4 → 9.1 Gbit/s。
+- 2026-12-01、AVX-512 の VAES と VPCLMULQDQ がある CPU では、CTR を VAES で 16 ブロックずつ、GHASH を VPCLMULQDQ で 16 ブロックずつ（H^16〜H^1 の積をまとめて 1 回だけ簡約）計算するようにした。復号は受け取った octet から新しいバッファへ直接書き、先に写すことをやめた。AES-256 の 64 KiB で GCM が 13.6 → 7.0 µs、GMAC が 4.8 → 3.4 µs。[bench/results/2026-12-01-container-security](../bench/results/2026-12-01-container-security/report.md)（同じ回の Cyclone DDS と比べる。この回はマシン全体が 11-27 の回と違うので、前の表とは並べない）:
+
+| | rustorb none | rustorb sign | rustorb encrypt | Cyclone none | Cyclone sign | Cyclone encrypt |
+|---|---:|---:|---:|---:|---:|---:|
+| 往復 4 KiB（µs） | 79 | 88 | 95 | 74 | 90 | 96 |
+| 往復 64 KiB（µs） | 168 | 301 | 321 | 158 | 207 | 215 |
+| スループット 4 KiB（Gbit/s） | 4.3 | 3.4 | 2.8 | 2.9 | 1.4 | 1.4 |
+| スループット 64 KiB（Gbit/s） | 12.7 | 7.6 | 6.5 | 12.3 | 6.1 | 6.4 |
+
+  スループットはどの大きさでも Cyclone DDS と同じか上になった。64 KiB の往復は、署名・暗号化でまだ Cyclone より約 100 µs 長い。暗号の計算は 1 往復で 8 回（送り手で payload と DATA_FRAG のサブメッセージ、受け手でその検査）、合わせて 30〜60 µs ほどで、残りは計算以外にある。パケットの記録（暗号化、ping と pong の 1 回ずつ）では、6 個の datagram を送り終えるまでが 24 → 38 µs、最後の datagram を受けてから返事の最初の datagram までが 67 → 103 µs 伸びている。→ #119
 - discovery（handshake を含めて、すべてマッチするまで）: 測り始めたとき、rustorb-dds は 10 者で約 0.5 s かかっていた。相手の SPDP より先に届いた handshake の要求を捨てていて、送り手が 500 ms 後に送り直すまで待っていたため。いまは、その要求を相手を見つけるまで取っておいて、見つけたらすぐ答える（参加者 256 まで、相手ごとに最後の 1 つ）。直したあとは 10 者で 84〜95 ms、20 者で 283〜384 ms。Cyclone DDS は 2 者でも約 330 ms、10 者 530〜710 ms、20 者 1.5 s。Fast DDS は 10 者で約 1.1 s、20 者の署名・暗号化では 3 回とも 20 s のうちにすべてはマッチしなかった。
 - handshake の通信量は rustorb-dds と Cyclone DDS が同じくらい（20 者の暗号化で 5.6 MiB と 6.4 MiB）、Fast DDS は約 110 MiB（すべてはマッチしないまま送り直し続けた）。
 - 1 プロセスの最大 RSS は、Security で rustorb-dds が 6 → 8 MiB、Cyclone DDS が 8 → 13 MiB、Fast DDS が 16 → 22〜29 MiB。
@@ -382,6 +392,28 @@ OpenDDS の reader（vendor id `0x0103`）への HEARTBEAT は、firstSN を rea
 - RustDDS → rustorb の reliable は 64 KiB 以上で遅くなった（64 KiB で 0.5 Gbit/s → ほぼ 0、256 KiB で 0.37 → 0.05）。unicast で届くようになると、rustorb-dds の受信ソケットで溢れた分を RustDDS の writer が送り直すが、RustDDS 0.15 は送り直しを 10 ms ごとに 8 KiB までしか送らない（`REPAIR_INTERVAL_DEFAULT`、`REPAIR_BATCH_MAX_BYTES`）。RustDDS どうしでも 1 MiB は 5 Mbit/s。multicast のときは RustDDS が窓を待たずに送り続けていたので進んでいた。
 - best-effort の RustDDS の sub は、相変わらず速い pub からの標本をため続ける（16 KiB 以上で 3 GiB を超えて止められた）。
 - OpenDDS の writer も rustorb-dds の multicast の受け口へ送っていた。CI の `bench-opendds`（同じ runner、a5a563b のあとの 248b286）では、OpenDDS → rustorb の best-effort のスループットが 64 KiB で 5.4 → 9.1 Gbit/s、1 MiB で 8.1 → 15.6 Gbit/s になった。rustorb → OpenDDS の reliable の 1 MiB は 1.4 → 2.3 Gbit/s。reliable の往復（0.7〜2.5 ms、#124）は変わらない。
+
+### RustDDS → rustorb、#127 のあと（コンテナ）
+
+[bench/results/2026-12-01-container-rustdds-3](../bench/results/2026-12-01-container-rustdds-3/report.md)（このコンテナ、1 秒の warm-up のあと 5 秒、3 回の中央値）。
+
+RustDDS → rustorb の reliable が 64 KiB 以上で止まっていたのは、rustorb-dds の受信ソケットが溢れたあとの送り直しが遅かったため。RustDDS どうしでも 1 回に 2,600 datagram ほど溢れているが、RustDDS の reader は欠けた標本を ACKNACK で丸ごと求め、RustDDS の writer は丸ごとならすぐに送り直す。rustorb-dds の reader は断片の欠けた標本を NACK_FRAG で求めていて、パケットの記録では RustDDS はそれを 10 ms に約 8 KiB しか送り直さなかった。さらに RustDDS は HEARTBEAT でまだ送っていない標本も約 20 個先まで知らせるので、rustorb-dds の reader はそれも求め、RustDDS は届いている標本を丸ごと送り直していた（止まっているあいだに届く DATA_FRAG のほぼすべてが重複）。
+
+- RustDDS の writer（vendor id `0x0112`）には、断片の欠けた標本も ACKNACK で丸ごと求め、NACK_FRAG は送らない。標本が届き続けているあいだ（前の HEARTBEAT から新しいものが届いた）は、届いた最も大きい番号より先を求めない（`ReliableReader::ask_whole_changes`）。
+- Linux では、受信スレッドが小さな datagram の続けざまを `recvmmsg` で 16 個ずつ受ける。
+- ACKNACK で求める番号を出す `WriterProxy::missing` は、持っている標本を番号ごとに調べ直していた（1 回に最大 256 × 標本数）。1 回なめるだけにした。直す前の profile では受信スレッドの 24% がここだった。
+
+reliable のスループット（Mbit/s）:
+
+| size | RustDDS → rustorb 前（11-27） | 後 | RustDDS どうし（後と同じ回） |
+|---:|---:|---:|---:|
+| 16 KiB | 2,040 | 2,779 | 2,904 |
+| 64 KiB | 0.0 | 900 | 3,054 |
+| 256 KiB | 50.8 | 2,001 | 3,131 |
+| 1 MiB | 365.7 | 1,579 | 156 |
+
+- 64 KiB は回ごとの揺れが大きい（同じ回で 0.7〜4 Gbit/s）。溢れる量しだいで送り直しを待つ時間が変わる。Linux の `net.core.rmem_max` を上げて受信バッファを大きくする（このコンテナでは 4 MiB → 32 MiB で 2.8 Gbit/s、溢れなし）のが確実。
+- rustorb → RustDDS と rustorb どうしは変わらない（揺れの範囲）。
 
 ## #111・#112 の残り（コンテナ）
 

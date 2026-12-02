@@ -719,6 +719,9 @@ const MAX_POOL_SLOTS: usize = 256;
 /// The vendor id that OpenDDS sends.
 const OPENDDS: VendorId = VendorId([0x01, 0x03]);
 
+/// The vendor id that RustDDS sends.
+const RUSTDDS: VendorId = VendorId([0x01, 0x12]);
+
 /// An instance a writer has registered.
 #[derive(Debug)]
 pub(crate) struct WriterInstance {
@@ -2662,6 +2665,14 @@ fn apply_sedp_events(inner: &mut Inner, events: Vec<SedpEvent>, now: Instant) {
                             d.multicast_locators.clone(),
                             now,
                         );
+                        // RustDDS repairs fragments slowly (#127).
+                        if inner
+                            .spdp
+                            .participant(&remote.prefix)
+                            .is_some_and(|p| p.vendor_id == RUSTDDS)
+                        {
+                            rtps.ask_whole_changes(&remote);
+                        }
                     }
                 }
             }
