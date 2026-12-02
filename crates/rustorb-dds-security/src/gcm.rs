@@ -1137,9 +1137,12 @@ mod tests {
             assert_eq!(fast.mac(&iv, &data), soft.mac(&iv, &data));
             // Without the one-pass paths, with and without VAES.
             for no_vaes in [false, true] {
+                #[cfg(target_arch = "x86_64")]
                 if no_vaes {
                     soft.vaes = None;
                 }
+                #[cfg(not(target_arch = "x86_64"))]
+                let _ = no_vaes;
                 let (mut c, mut d) = (Vec::new(), Vec::new());
                 let t = fast.seal_to(&iv, b"x", &data, &mut c);
                 assert_eq!(soft.seal_to(&iv, b"x", &data, &mut d), t);
