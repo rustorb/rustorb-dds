@@ -29,6 +29,11 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   writer) hash with a cheap multiply-rotate hasher instead of SipHash
   (`rustorb_rtps::fasthash`): a 32-octet round trip takes about 30 %
   fewer user-space instructions on each side (#111).
+- A write no longer goes over every change of the writer's history when
+  nothing left it, and a writer drops the changes its readers
+  acknowledged from the front of its history instead of splitting it
+  (which built a new tree on every write): 32-octet reliable throughput
+  about +10 % (#111).
 - rustorb-cdr, rustorb-typesupport and rustorb-core (rustorb-dds-corba)
   0.6 -> 0.8. With rustorb-typesupport 0.8 an array of a primitive type is
   written and read in one go instead of an element at a time

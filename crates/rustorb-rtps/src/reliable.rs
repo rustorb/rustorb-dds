@@ -445,6 +445,9 @@ impl ReliableWriter {
 
     /// Forgets the directions of the changes no longer in the history.
     fn prune_directed(&mut self) {
+        if self.directed.is_empty() {
+            return;
+        }
         match self.history.keys().next() {
             Some(first) => {
                 self.directed = self.directed.split_off(first);
@@ -487,9 +490,17 @@ impl ReliableWriter {
             .map(|r| r.acked)
             .min()
             .unwrap_or(self.last_sn);
-        let keep = self.history.split_off(&SequenceNumber(acked.0 + 1));
-        let removed = self.history.len();
-        self.history = keep;
+        // Taken from the front one by one: usually none or a few, and
+        // `split_off` builds a new tree each time (#111).
+        let mut removed = 0;
+        while self
+            .history
+            .first_key_value()
+            .is_some_and(|(sn, _)| *sn <= acked)
+        {
+            self.history.pop_first();
+            removed += 1;
+        }
         if removed > 0 {
             self.prune_directed();
         }

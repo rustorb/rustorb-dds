@@ -1048,9 +1048,14 @@ impl WriterState {
             }
         }
         let rtps = &self.rtps;
-        self.change_instance.retain(|sn, _| rtps.contains(*sn));
+        // Every change of the history has its instance here (`add`): as
+        // many entries as changes means none left (most writes, which
+        // look at every entry otherwise).
+        if self.change_instance.len() > rtps.len() {
+            self.change_instance.retain(|sn, _| rtps.contains(*sn));
+        }
         #[cfg(feature = "shm")]
-        {
+        if self.loans.len() > LOANS_KEPT {
             let old = self.loans.len().saturating_sub(LOANS_KEPT);
             let mut i = 0;
             self.loans.retain(|(sn, _)| {
