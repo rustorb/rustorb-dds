@@ -12,6 +12,12 @@ use crate::error::{Error, Result};
 use crate::instance::InstanceHandle;
 use crate::listener::{DataWriterListener, PublisherEntity, PublisherListener};
 use crate::loan::{LoanCheck, PlainType, WriteInner, WriteLoan};
+
+/// The smallest payload that [`DataWriter::write`] puts in shared memory
+/// for readers it sends to by reference; a smaller one goes through their
+/// rings as it is, which costs less than a slot.
+#[cfg(feature = "shm")]
+const SHARE_MIN: usize = 16 * 1024;
 use crate::participant::{Shared, WriteOp, WriterEvent, WriterListener, WriterState};
 use crate::qos::{
     DataWriterQos, DurabilityKind, PublisherQos, data_representation, duration_to_rtps,
@@ -213,6 +219,12 @@ impl<T> DataWriter<T> {
     ///
     /// Writing registers the sample's instance if it is not yet. KEEP_LAST
     /// keeps the newest samples of each instance.
+    ///
+    /// With shared memory, a sample serialized in 16 KiB or more goes, as
+    /// a loaned one does (see [`Self::loan_sample`] for when), into a
+    /// slot of the writer's pool that the readers of this host read it
+    /// from, rather than in fragments through each reader's ring; it is
+    /// sent as it is when every slot is held.
     pub fn write(&self, sample: &T) -> Result<()> {
         self.write_w_timestamp(sample, Time::now())
     }
@@ -248,20 +260,46 @@ impl<T> DataWriter<T> {
             .samples
             .to_payload(sample, self.encoding, ByteOrder::NATIVE)?;
         let payload = map(payload);
+        #[cfg(feature = "shm")]
+        let payload = self.share(payload)?;
+        #[cfg(not(feature = "shm"))]
+        let payload = payload.into();
         let sequence_number = self.shared.write(
             self.guid,
             self.samples.instance_of(sample)?,
-            WriteOp::Value(
-                payload.into(),
-                params.related_sample_identity,
-                params.directed_to,
-            ),
+            WriteOp::Value(payload, params.related_sample_identity, params.directed_to),
             params.source_timestamp.unwrap_or_else(Time::now),
         )?;
         Ok(SampleIdentity {
             writer_guid: self.guid,
             sequence_number,
         })
+    }
+
+    /// A payload of at least [`SHARE_MIN`] octets in a slot of the
+    /// writer's pool, when the writer sends by reference (see
+    /// [`DataWriter::loan_sample`]): its readers of this host read it
+    /// there, rather than it going through their rings in fragments. Else
+    /// (or when every slot is held) the payload itself.
+    #[cfg(feature = "shm")]
+    fn share(&self, payload: Vec<u8>) -> Result<crate::instance::Payload> {
+        if payload.len() < SHARE_MIN || !self.shared.sends_by_reference(&self.guid) {
+            return Ok(payload.into());
+        }
+        // Room to grow, so that samples a little larger than the last
+        // do not each make a new pool.
+        let size = (payload.len() + payload.len() / 4).next_multiple_of(4096);
+        let slot = self
+            .shared
+            .writer_pool(&self.guid, payload.len(), size)?
+            .and_then(|p| p.acquire());
+        let Some(mut slot) = slot else {
+            return Ok(payload.into());
+        };
+        slot.bytes_mut()[..payload.len()].copy_from_slice(&payload);
+        Ok(crate::instance::Payload::Loaned(
+            slot.publish(payload.len()),
+        ))
     }
 
     /// Registers the instance of `instance` (whose key members are what
@@ -486,9 +524,9 @@ impl<T: PlainType> DataWriter<T> {
         #[cfg(feature = "shm")]
         if let Some(header) = self.plain_header()
             && std::mem::align_of::<T>() <= 8
-            && let Some(pool) = self
-                .shared
-                .writer_pool(&self.guid, 4 + std::mem::size_of::<T>())?
+            && let Some(pool) =
+                self.shared
+                    .writer_pool(&self.guid, 4 + std::mem::size_of::<T>(), 0)?
             && let Some(mut slot) = pool
                 .acquire()
                 .or_else(|| self.shared.wait_for_slot(&self.guid, &pool))

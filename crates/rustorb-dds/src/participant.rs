@@ -716,6 +716,10 @@ const MAX_UNACKNOWLEDGED: usize = 2 * 1024 * 1024;
 #[cfg(feature = "shm")]
 const MAX_POOL_SLOTS: usize = 256;
 
+/// The most octets of a writer's pool, unless KEEP_LAST 1 needs more.
+#[cfg(feature = "shm")]
+const MAX_POOL_OCTETS: usize = 64 << 20;
+
 /// The vendor id that OpenDDS sends.
 const OPENDDS: VendorId = VendorId([0x01, 0x03]);
 
@@ -2359,6 +2363,15 @@ impl Shared {
         }
     }
 
+    /// Whether local writer `writer`, which matches a reader, sends its
+    /// loaned samples by reference (see `by_reference`).
+    #[cfg(feature = "shm")]
+    pub(crate) fn sends_by_reference(&self, writer: &Guid) -> bool {
+        let g = self.lock_any();
+        g.writers.get(writer).is_some_and(|w| !w.matched.is_empty())
+            && self.by_reference(&g, writer)
+    }
+
     /// Whether local writer `writer` sends its loaned samples by
     /// reference: when every reader it matches is of this participant or
     /// reached by shared memory, the writer is VOLATILE (no late joiner
@@ -2382,10 +2395,6 @@ impl Shared {
             })
     }
 
-    /// The pool of local writer `writer` for loaned samples of up to
-    /// `size` octets, made on first use: `None` without shared memory, or
-    /// with DDS Security on (whose samples stay out of files that other
-    /// processes can map).
     /// A slot of `pool` for a reliable `writer` whose slots are all
     /// held: it waits up to `max_blocking_time` for its readers to
     /// acknowledge and drop samples, as a KEEP_ALL `write` waits for room
@@ -2416,11 +2425,16 @@ impl Shared {
         }
     }
 
+    /// The pool of local writer `writer` for samples of up to `size`
+    /// octets, made on first use (with slots of `size`, or of `room` if
+    /// larger): `None` without shared memory, or with DDS Security on
+    /// (whose samples stay out of files that other processes can map).
     #[cfg(feature = "shm")]
     pub(crate) fn writer_pool(
         &self,
         writer: &Guid,
         size: usize,
+        room: usize,
     ) -> Result<Option<Arc<rustorb_rtps::shm::Pool>>> {
         let Some(shm) = &self.shm else {
             return Ok(None);
@@ -2443,6 +2457,10 @@ impl Shared {
             History::KeepAll => w.qos.resource_limits.max_samples.unwrap_or(32) + 2 * LOANS_KEPT,
         }
         .min(MAX_POOL_SLOTS);
+        let size = size.max(room);
+        // Not many more octets than MAX_POOL_OCTETS, with room for at
+        // least the history of KEEP_LAST 1.
+        let slots = slots.min((MAX_POOL_OCTETS / size.max(1)).max(2 + 2 * LOANS_KEPT));
         let pool = shm.create_pool(slots as u32, size)?;
         w.pool = Some(pool.clone());
         Ok(Some(pool))

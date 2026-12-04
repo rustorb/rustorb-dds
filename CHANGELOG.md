@@ -10,6 +10,19 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Changed
 
+- With shared memory, `DataWriter::write` puts a sample serialized in
+  16 KiB or more into a slot of the writer's pool, as for a loaned
+  sample, when the writer would send loaned samples by reference (every
+  reader of this participant or reached by shared memory, VOLATILE, no
+  DDS Security): the readers read it there, instead of it going through
+  each reader's ring in 4 KiB fragments. A 64 KiB round trip over shared
+  memory on Linux goes from about 118 µs to 59 µs, 1 MiB from 2.0 ms to
+  0.42 ms (#112). A writer's pool now holds at most about 64 MiB, and
+  takes its slots in turn, so that a reader that is behind still finds a
+  sample the writer has let go.
+- Writers make each message at its full size at once, instead of growing
+  its buffer as it fills: a best-effort writer of 256 KiB samples sends
+  about twice as fast (#141).
 - rustorb-cdr, rustorb-typesupport and rustorb-core (rustorb-dds-corba)
   0.6 -> 0.8. With rustorb-typesupport 0.8 an array of a primitive type is
   written and read in one go instead of an element at a time
