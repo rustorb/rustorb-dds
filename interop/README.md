@@ -286,6 +286,14 @@ Found on the way:
   as they do with every other vendor, and keeps the whole sample with
   rustorb-dds.
 
+- Large samples, best effort: Fast DDS 2.11 leaves its UDP receive
+  buffer at the system's default (208 KiB on Linux), smaller than one
+  300,000-octet sample that rustorb-dds sends at once as DATA_FRAGs, so
+  `rustorb-to-fastdds-large-best-effort` lost nearly every sample on a
+  machine that drains the socket slowly. With large samples the Fast DDS
+  `hello` asks for 4 MiB (`listen_socket_buffer_size`, as rustorb-dds
+  does), and CI allows it (`net.core.rmem_max`).
+
 - Fast DDS 2.11 sends its first ACKNACK with `readerSNState.base = 0`
   and no bits, which 8.3.5.5 calls invalid. rustorb-rtps used to drop
   the message, so the SEDP data was only repaired at the next periodic
