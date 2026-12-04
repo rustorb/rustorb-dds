@@ -209,8 +209,18 @@ int main(int argc, char** argv)
     int domain = std::atoi(argv[2]);
     int count = std::atoi(argv[3]);
     int arg = std::atoi(argv[4]);
-    DomainParticipant* pp =
-        DomainParticipantFactory::get_instance()->create_participant(domain, PARTICIPANT_QOS_DEFAULT);
+    // The participant QoS of the profiles file (DDS Security), with large
+    // samples a receive buffer of 4 MiB: with the system's default
+    // (208 KiB on Linux) one 300,000-octet sample, sent at once as
+    // DATA_FRAGs, overflows it, and best effort loses nearly every sample.
+    // rustorb-dds asks for 4 MiB too.
+    // The profiles are otherwise loaded only by create_participant.
+    DomainParticipantFactory::get_instance()->load_profiles();
+    DomainParticipantQos pqos = DomainParticipantFactory::get_instance()->get_default_participant_qos();
+    if (size >= 0) {
+        pqos.transport().listen_socket_buffer_size = 4 << 20;
+    }
+    DomainParticipant* pp = DomainParticipantFactory::get_instance()->create_participant(domain, pqos);
     if (pp == nullptr) {
         std::fprintf(stderr, "fastdds: create_participant failed\n");
         return 1;

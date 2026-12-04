@@ -228,6 +228,10 @@ jobs:
       # ports above all of the cases' ports keep them apart.
       - name: Ephemeral ports above the domains' ports
         run: sudo sysctl -w net.ipv4.ip_local_port_range="61000 65535"
+      # The socket receive buffers of 4 MiB that rustorb-dds and the Fast
+      # DDS hello (with large samples) ask for.
+      - name: Allow large socket buffers
+        run: sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
       - run: interop/run.sh
         env:
           PYTHON: python
