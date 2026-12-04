@@ -760,8 +760,9 @@ dependencies = [
 
 [[package]]
 name = "rustorb-cdr"
-version = "0.8.0"
-source = "git+https://github.com/rustorb/rustorb?rev=009487ef77787ff3a4b6f13ef0aeb8d1bbf7fcbf#009487ef77787ff3a4b6f13ef0aeb8d1bbf7fcbf"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d31fa2d249b918885533c0a0ac241881e0502d137a611b41f4de67a87bf80c3e"
 
 [[package]]
 name = "rustorb-core"
@@ -888,8 +889,9 @@ dependencies = [
 
 [[package]]
 name = "rustorb-typesupport"
-version = "0.8.0"
-source = "git+https://github.com/rustorb/rustorb?rev=009487ef77787ff3a4b6f13ef0aeb8d1bbf7fcbf#009487ef77787ff3a4b6f13ef0aeb8d1bbf7fcbf"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe74128dcf4894fd7079cde36b22069b5e2af39c62478b4322987f16ffd27b4f"
 dependencies = [
  "rustorb-cdr",
 ]

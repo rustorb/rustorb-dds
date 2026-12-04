@@ -36,9 +36,8 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   go to a small pool (at most 8 of them, 16 MiB in all) when the last
   sample sharing one goes, and the next sample of about that size takes
   one from there. 1 MiB round trips after 64 KiB ones: 2.2 to 3.4 ms →
-  1.5 to 1.7 ms (container, median). This needs `Encoder::with_buffer` of
-  rustorb-cdr, not yet released; the workspace takes rustorb-cdr and
-  rustorb-typesupport from rustorb's main branch until then.
+  1.5 to 1.7 ms (container, median). This needs rustorb-cdr and
+  rustorb-typesupport 0.8.1 (`Encoder::with_buffer`).
 
 ### Changed
 
