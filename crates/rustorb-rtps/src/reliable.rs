@@ -83,6 +83,8 @@ struct Batcher {
     dest: GuidPrefix,
     max_size: usize,
     messages: Vec<Message>,
+    /// The approximate size of each message in `messages`.
+    sizes: Vec<usize>,
     size: usize,
     /// The source timestamp in force in the last message (8.3.4: INFO_TS
     /// applies to the submessages after it in the same message).
@@ -96,6 +98,7 @@ impl Batcher {
             dest,
             max_size,
             messages: Vec::new(),
+            sizes: Vec::new(),
             size: 0,
             timestamp: None,
         }
@@ -159,12 +162,14 @@ impl Batcher {
                 }));
             self.messages.push(m);
             self.size = MESSAGE_OVERHEAD - 12;
+            self.sizes.push(self.size);
             self.timestamp = None;
         }
     }
 
     fn push_unchecked(&mut self, sub: Submessage, approx_size: usize) {
         self.size += approx_size;
+        *self.sizes.last_mut().expect("pushed with the message") = self.size;
         self.messages
             .last_mut()
             .expect("pushed above")
@@ -173,9 +178,12 @@ impl Batcher {
     }
 
     fn finish(self, locators: &[Locator], out: &mut Vec<Outgoing>) {
-        for m in self.messages {
-            let bytes = m
-                .encode(Endianness::NATIVE)
+        for (m, size) in self.messages.into_iter().zip(self.sizes) {
+            // Made at its full size at once: grown by doubling, a large
+            // message was copied a few times into freshly mapped pages,
+            // which made the writer of a 256 KiB sample half as fast (#141).
+            let mut bytes = Vec::with_capacity(size + 64);
+            m.encode_into(&mut bytes, Endianness::NATIVE)
                 .expect("messages built here are encodable");
             out.push(Outgoing {
                 bytes,
