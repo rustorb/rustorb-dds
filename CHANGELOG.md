@@ -23,6 +23,12 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 - Writers make each message at its full size at once, instead of growing
   its buffer as it fills: a best-effort writer of 256 KiB samples sends
   about twice as fast (#141).
+- The maps every sample goes through (a participant's writers and
+  readers, the readers and writers a reliable writer or reader matched,
+  the changes of a writer, a reader's last sequence number of each
+  writer) hash with a cheap multiply-rotate hasher instead of SipHash
+  (`rustorb_rtps::fasthash`): a 32-octet round trip takes about 30 %
+  fewer user-space instructions on each side (#111).
 - rustorb-cdr, rustorb-typesupport and rustorb-core (rustorb-dds-corba)
   0.6 -> 0.8. With rustorb-typesupport 0.8 an array of a primitive type is
   written and read in one go instead of an element at a time

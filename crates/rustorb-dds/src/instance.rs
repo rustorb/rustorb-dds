@@ -2,7 +2,8 @@
 //! samples kept, the state of each instance, and what read and take
 //! return.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use rustorb_rtps::fasthash::FastMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::BitOr;
 
 use rustorb_rtps::{Guid, SampleIdentity, SequenceNumber, Time};
@@ -334,7 +335,7 @@ pub(crate) struct ReaderHistory {
     /// The highest sequence number taken in from each writer: older ones
     /// are dropped (a best-effort reader keeps each writer's order,
     /// DDSI-RTPS 2.5, 8.4.11).
-    last_sn: HashMap<Guid, SequenceNumber>,
+    last_sn: FastMap<Guid, SequenceNumber>,
     arrivals: u64,
     /// Whether the topic has a key: only then is the last value of an
     /// instance kept.
@@ -356,7 +357,7 @@ impl ReaderHistory {
             rejected: SampleRejectedStatus::default(),
             lost: SampleLostStatus::default(),
             instances: BTreeMap::new(),
-            last_sn: HashMap::new(),
+            last_sn: FastMap::default(),
             arrivals: 0,
             keyed: true,
         }
