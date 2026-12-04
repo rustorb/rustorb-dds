@@ -25,7 +25,8 @@
 //! The caller passes in received submessages and the time, calls `poll`
 //! to get the datagrams to send, and waits until `next_deadline`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::fasthash::FastMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::frag::{self, Fragmentation, Keep, MESSAGE_OVERHEAD, Reassembler, ReassemblyLimits};
@@ -352,7 +353,7 @@ pub struct ReliableWriter {
     config: WriterConfig,
     history: BTreeMap<SequenceNumber, Change>,
     last_sn: SequenceNumber,
-    readers: HashMap<Guid, ReaderProxy>,
+    readers: FastMap<Guid, ReaderProxy>,
     /// The changes directed to one reader: the others are sent a GAP
     /// instead (as for a filtered change, 8.7.3.4).
     directed: BTreeMap<SequenceNumber, Guid>,
@@ -374,7 +375,7 @@ impl ReliableWriter {
             config,
             history: BTreeMap::new(),
             last_sn: SequenceNumber(0),
-            readers: HashMap::new(),
+            readers: FastMap::default(),
             directed: BTreeMap::new(),
             heartbeat_count: 0,
             next_heartbeat: None,
@@ -1162,7 +1163,7 @@ pub struct ReliableReader {
     guid: Guid,
     vendor_id: VendorId,
     config: ReaderConfig,
-    writers: HashMap<Guid, WriterProxy>,
+    writers: FastMap<Guid, WriterProxy>,
     acknack_count: i32,
     nackfrag_count: i32,
 }
@@ -1174,7 +1175,7 @@ impl ReliableReader {
             guid,
             vendor_id,
             config,
-            writers: HashMap::new(),
+            writers: FastMap::default(),
             acknack_count: 0,
             nackfrag_count: 0,
         }

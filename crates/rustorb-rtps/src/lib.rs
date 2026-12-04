@@ -50,6 +50,7 @@
 //! The user writers and readers built on these are in rustorb-dds.
 
 mod error;
+pub mod fasthash;
 pub mod frag;
 mod message;
 mod octets;

@@ -1,6 +1,7 @@
 //! `DomainParticipant` and the thread that runs discovery and receives
 //! data for it.
 
+use rustorb_rtps::fasthash::FastMap;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::Ipv4Addr;
@@ -349,12 +350,12 @@ pub(crate) struct ReaderState {
     /// For a BEST_EFFORT reader, the changes of each remote writer that
     /// came as DATA_FRAG and are not all in yet (a RELIABLE reader keeps
     /// them in `rtps`).
-    pub(crate) fragments: HashMap<Guid, Reassembler>,
+    pub(crate) fragments: FastMap<Guid, Reassembler>,
     pub(crate) reassembly: ReassemblyLimits,
     /// REQUESTED_INCOMPATIBLE_QOS.
     pub(crate) incompatible: IncompatibleQosStatus,
     /// The liveliness of the matched writers.
-    pub(crate) liveliness: HashMap<Guid, WriterLiveliness>,
+    pub(crate) liveliness: FastMap<Guid, WriterLiveliness>,
     /// LIVELINESS_CHANGED.
     pub(crate) liveliness_changed: LivelinessChangedStatus,
     /// DEADLINE: when each alive instance must next get a sample, and
@@ -411,10 +412,10 @@ impl ReaderState {
             data,
             rtps,
             matched: BTreeSet::new(),
-            fragments: HashMap::new(),
+            fragments: FastMap::default(),
             reassembly: config.reassembly,
             incompatible: IncompatibleQosStatus::default(),
-            liveliness: HashMap::new(),
+            liveliness: FastMap::default(),
             liveliness_changed: LivelinessChangedStatus::default(),
             deadlines: Deadlines::new(qos.deadline),
             samples: ReaderHistory::with_limits(qos.history, qos.resource_limits)
@@ -762,7 +763,7 @@ pub(crate) struct WriterState {
     /// The registered instances.
     pub(crate) instances: BTreeMap<InstanceHandle, WriterInstance>,
     /// The instance of each change in the history.
-    change_instance: HashMap<SequenceNumber, InstanceHandle>,
+    change_instance: FastMap<SequenceNumber, InstanceHandle>,
     /// OFFERED_INCOMPATIBLE_QOS.
     pub(crate) incompatible: IncompatibleQosStatus,
     /// When it last asserted its liveliness.
@@ -1308,8 +1309,8 @@ pub(crate) struct Inner {
     /// The transport's own unicast addresses, to choose which of a remote
     /// endpoint's unicast locators to send to (`select_unicast`).
     local_addresses: Vec<Ipv4Addr>,
-    pub(crate) writers: HashMap<Guid, WriterState>,
-    pub(crate) readers: HashMap<Guid, ReaderState>,
+    pub(crate) writers: FastMap<Guid, WriterState>,
+    pub(crate) readers: FastMap<Guid, ReaderState>,
     deleted: bool,
     /// Status changes of local writers and readers, for
     /// [`Shared::flush`] to hand to their listeners, or else to mark as
@@ -1903,7 +1904,7 @@ impl Shared {
                 rtps,
                 matched: BTreeSet::new(),
                 instances: BTreeMap::new(),
-                change_instance: HashMap::new(),
+                change_instance: FastMap::default(),
                 incompatible: IncompatibleQosStatus::default(),
                 last_asserted: now,
                 alive: true,
@@ -3067,8 +3068,8 @@ impl DomainParticipant {
             reader_config: config.reader,
             next_entity: 1,
             local_addresses: transport.unicast_addresses().to_vec(),
-            writers: HashMap::new(),
-            readers: HashMap::new(),
+            writers: FastMap::default(),
+            readers: FastMap::default(),
             deleted: false,
             pending: Vec::new(),
             types: HashMap::new(),
