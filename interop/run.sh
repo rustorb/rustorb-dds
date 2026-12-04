@@ -204,6 +204,8 @@ if [ "$SECURITY" = 1 ]; then
   for k in NONE ENCRYPT; do
     "$ROOT/interop/security/gen.sh" "$OUT/security-$k" "$k" || exit 1
   done
+  # Data signed rather than encrypted, for the large secure cases.
+  "$ROOT/interop/security/gen.sh" "$OUT/security-SIGN" NONE SIGN || exit 1
 fi
 # Prefixes that run a command with DDS Security on.
 secure_env() {
@@ -215,6 +217,8 @@ mapfile -t SECURE < <(secure_env "$OUT/security-NONE")
 SECURE=(env "${SECURE[@]}")
 mapfile -t SECURE_RTPS < <(secure_env "$OUT/security-ENCRYPT")
 SECURE_RTPS=(env "${SECURE_RTPS[@]}")
+mapfile -t SECURE_SIGN < <(secure_env "$OUT/security-SIGN")
+SECURE_SIGN=(env "${SECURE_SIGN[@]}")
 
 # OpenDDS: built (and run) in its Docker image, with cmake and g++ added,
 # or with the OpenDDS installed here when OPENDDS_IMAGE is empty. The
@@ -356,6 +360,22 @@ for peer in "${PEERS[@]}"; do
     run_case "rustorb-to-$peer-secure-rtps-reliable" \
       "${SECURE_RTPS[@]}" "$RUST" pub @D@ "$RELIABLE" 20 reliable -- \
       "${SECURE_RTPS[@]}" timeout $((TIMEOUT + 5)) "$P" sub @D@ "$RELIABLE" "$TIMEOUT" reliable
+    # Large samples (DATA_FRAG) with the data encrypted, and losses on
+    # the rustorb side; then signed. Cyclone DDS protects the payload of
+    # each DATA_FRAG on its own, Fast DDS the whole sample (#140).
+    run_case "$peer-to-rustorb-secure-large" \
+      "${SECURE[@]}" "$P" pub @D@ "$LARGE" 100 reliable "$LARGE_SIZE" -- \
+      "${SECURE[@]}" env RUSTORB_DROP_ONE_IN="$DROP" \
+      timeout $((TIMEOUT + 5)) "$RUST" sub @D@ "$LARGE" "$TIMEOUT" reliable "$LARGE_SIZE"
+    run_case "rustorb-to-$peer-secure-large" \
+      "${SECURE[@]}" env RUSTORB_DROP_ONE_IN="$DROP" "$RUST" pub @D@ "$LARGE" 100 reliable "$LARGE_SIZE" -- \
+      "${SECURE[@]}" timeout $((TIMEOUT + 5)) "$P" sub @D@ "$LARGE" "$TIMEOUT" reliable "$LARGE_SIZE"
+    run_case "$peer-to-rustorb-secure-sign-large" \
+      "${SECURE_SIGN[@]}" "$P" pub @D@ "$LARGE" 100 reliable "$LARGE_SIZE" -- \
+      "${SECURE_SIGN[@]}" timeout $((TIMEOUT + 5)) "$RUST" sub @D@ "$LARGE" "$TIMEOUT" reliable "$LARGE_SIZE"
+    run_case "rustorb-to-$peer-secure-sign-large" \
+      "${SECURE_SIGN[@]}" "$RUST" pub @D@ "$LARGE" 100 reliable "$LARGE_SIZE" -- \
+      "${SECURE_SIGN[@]}" timeout $((TIMEOUT + 5)) "$P" sub @D@ "$LARGE" "$TIMEOUT" reliable "$LARGE_SIZE"
   fi
   # Reliable: every sample, in order, with losses on the rustorb side.
   run_case "$peer-to-rustorb-reliable" \

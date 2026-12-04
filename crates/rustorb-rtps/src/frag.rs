@@ -19,6 +19,26 @@ use crate::reliable::Change;
 use crate::submessage::{DataFrag, PayloadKind, SerializedPayload};
 use crate::types::{EntityId, FragmentNumber, FragmentNumberSet, Guid, SequenceNumber, Time};
 
+/// How a writer protects the DATA_FRAGs it sends to one reader whose
+/// implementation protects the payload of each DATA_FRAG on its own
+/// (Cyclone DDS 0.10 and Fast DDS 2.11 do) instead of the whole sample
+/// before it is split (as rustorb-dds does with itself). The DDS Security specification does not say
+/// which (DDS Security 1.2, 8.8.6.3 and 9.5.3.3.4.4).
+///
+/// The changes in the writer's history hold the protected sample. For such
+/// a reader, the writer splits the unprotected sample instead (sampleSize
+/// and the fragment numbers are those of the unprotected sample), then
+/// protects the payload of each DATA_FRAG.
+pub trait FragmentProtection: Send + Sync + std::fmt::Debug {
+    /// The unprotected sample of a change's payload; `None` when it is not
+    /// protected, and is sent as it is.
+    fn unprotect(&self, payload: &[u8]) -> Option<crate::Octets>;
+    /// The protected payload of one DATA_FRAG, from its fragments.
+    fn protect(&self, fragments: &[u8]) -> Vec<u8>;
+    /// The most octets [`Self::protect`] adds.
+    fn overhead(&self) -> usize;
+}
+
 /// The largest UDP payload over IPv4: 65535 octets less the IP and UDP
 /// headers.
 pub const MAX_UDP_PAYLOAD: usize = 65_507;
@@ -86,13 +106,15 @@ impl Fragmentation {
 
     /// The DATA_FRAG submessages for the fragments `numbers` of `c`
     /// (sorted; all of them when `None`), with as many fragments in each
-    /// as fit in a message of `max_message_size` octets.
+    /// as fit in a message of `max_message_size` octets, with `overhead`
+    /// more octets in each payload.
     pub(crate) fn data_frags(
         &self,
         reader_id: EntityId,
         c: &Change,
         numbers: Option<&BTreeSet<u32>>,
         max_message_size: usize,
+        overhead: usize,
     ) -> Vec<DataFrag> {
         let Some(payload) = &c.payload else {
             return Vec::new();
@@ -101,7 +123,7 @@ impl Fragmentation {
         let total = self.count(c);
         let room = max_message_size
             .min(self.max_datagram_size)
-            .saturating_sub(MESSAGE_OVERHEAD + DATA_FRAG_HEADER)
+            .saturating_sub(MESSAGE_OVERHEAD + DATA_FRAG_HEADER + overhead)
             .saturating_sub(inline_qos_len(c.inline_qos.as_ref()));
         let per = (room / size).clamp(1, u16::MAX as usize) as u32;
         let runs = match numbers {
@@ -426,7 +448,7 @@ mod tests {
         let c = change(3, 1050);
         assert_eq!(F.count(&c), 11);
         // 4 fragments of 100 fit in 500 octets with the headers and QoS.
-        let frags = F.data_frags(EntityId::UNKNOWN, &c, None, 500);
+        let frags = F.data_frags(EntityId::UNKNOWN, &c, None, 500, 0);
         let starts: Vec<u32> = frags.iter().map(|d| d.fragment_starting_num.0).collect();
         assert_eq!(starts, [1, 4, 7, 10]);
         assert!(frags[0].inline_qos.is_some());
@@ -447,7 +469,7 @@ mod tests {
     fn repairs_send_the_fragments_asked_for() {
         let c = change(1, 1050);
         let asked: BTreeSet<u32> = [2, 3, 5, 11, 12].into_iter().collect();
-        let frags = F.data_frags(EntityId::UNKNOWN, &c, Some(&asked), 10_000);
+        let frags = F.data_frags(EntityId::UNKNOWN, &c, Some(&asked), 10_000, 0);
         let got: Vec<(u32, u16)> = frags
             .iter()
             .map(|d| (d.fragment_starting_num.0, d.fragments_in_submessage))
@@ -463,7 +485,7 @@ mod tests {
             max_samples: 2,
         };
         let first =
-            |sn, size| F.data_frags(EntityId::UNKNOWN, &change(sn, size), None, 300)[0].clone();
+            |sn, size| F.data_frags(EntityId::UNKNOWN, &change(sn, size), None, 300, 0)[0].clone();
         // Too large.
         let mut r = Reassembler::new(limits, Keep::Lowest);
         assert_eq!(r.add(writer(), &first(1, 3000), None), None);
@@ -496,7 +518,7 @@ mod tests {
             fragment_size: 10,
         };
         let c = change(1, 4000);
-        let frags = f.data_frags(EntityId::UNKNOWN, &c, None, 100);
+        let frags = f.data_frags(EntityId::UNKNOWN, &c, None, 100, 0);
         let mut r = Reassembler::new(ReassemblyLimits::default(), Keep::Lowest);
         r.add(writer(), &frags[0], None);
         let m = r.missing(SequenceNumber(1), None).unwrap();

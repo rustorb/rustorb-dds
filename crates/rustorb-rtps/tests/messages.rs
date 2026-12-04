@@ -587,6 +587,34 @@ fn data_frag_drops_alignment_padding() {
     assert_eq!(Message::decode(&b).unwrap(), msg);
 }
 
+/// A payload longer than its fragments (protected on its own, as Cyclone
+/// DDS sends it with DDS Security) is kept whole, even in the last
+/// DATA_FRAG of the sample.
+#[test]
+fn data_frag_longer_than_its_fragments_is_kept_whole() {
+    let frag = |start: u32, payload: Vec<u8>| DataFrag {
+        key_flag: false,
+        non_standard_payload: false,
+        reader_id: READER,
+        writer_id: WRITER,
+        writer_sn: SequenceNumber(1),
+        fragment_starting_num: FragmentNumber(start),
+        fragments_in_submessage: 2,
+        fragment_size: 10,
+        sample_size: 25,
+        inline_qos: None,
+        serialized_payload: payload.into(),
+    };
+    for (start, len) in [(1, 20), (3, 5)] {
+        let f = frag(start, vec![9; len + 40]);
+        assert_eq!(f.fragments_len(), len);
+        let mut msg = Message::new(header());
+        msg.submessages = vec![Submessage::DataFrag(f)];
+        let b = msg.encode(Endianness::Little).unwrap();
+        assert_eq!(Message::decode(&b).unwrap(), msg);
+    }
+}
+
 /// Feeds random and mutated input to the decoder. It must never panic, and
 /// once decoded, encoding and decoding again must be stable.
 #[test]

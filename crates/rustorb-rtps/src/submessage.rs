@@ -344,7 +344,8 @@ pub struct DataFrag {
     pub sample_size: u32,
     /// In-line QoS (flag Q).
     pub inline_qos: Option<ParameterList>,
-    /// The fragment octets.
+    /// The fragment octets. When read, it may hold more: see
+    /// [`DataFrag::fragments_len`].
     pub serialized_payload: Octets,
 }
 
@@ -968,6 +969,18 @@ impl Data {
 }
 
 impl DataFrag {
+    /// How many octets of the sample this submessage holds:
+    /// `fragmentsInSubmessage * fragmentSize`, or what is left of the
+    /// sample from its first fragment. A `serialized_payload` that is
+    /// longer was protected on its own by the writer (DDS Security, as
+    /// Cyclone DDS and Fast DDS do): its first octets are not the fragments.
+    pub fn fragments_len(&self) -> usize {
+        let declared = self.fragments_in_submessage as usize * self.fragment_size as usize;
+        let offset =
+            (self.fragment_starting_num.0 as u64).saturating_sub(1) * self.fragment_size as u64;
+        declared.min((self.sample_size as u64).saturating_sub(offset) as usize)
+    }
+
     const Q: u8 = 0x02;
     const K: u8 = 0x04;
     const N: u8 = 0x08;
@@ -1004,17 +1017,21 @@ impl DataFrag {
             return Err(err("fragmentStartingNum out of range"));
         }
         let mut payload = r.rest();
-        // The payload may not be longer than fragmentsInSubmessage *
-        // fragmentSize. The octets that pad the submessage to a 4-octet
-        // boundary are allowed on top of that, then dropped, as are octets
-        // past the end of the sample.
+        // The fragments: fragmentsInSubmessage * fragmentSize octets, or
+        // what is left of the sample. The octets that pad the submessage
+        // to a 4-octet boundary are dropped. A longer payload is kept
+        // whole: some implementations (Cyclone DDS, Fast DDS) protect the payload
+        // of each DATA_FRAG on its own (DDS Security, 9.5.3.3.4.4), which
+        // adds a CryptoHeader and a CryptoFooter to the fragments. Only
+        // the octets of the fragments are put together
+        // ([`crate::frag::Reassembler`]).
         let declared = count as usize * size as usize;
-        if payload.len() > declared.next_multiple_of(4) {
-            return Err(err("serializedPayload longer than the fragments"));
-        }
         let offset = (start.0 as u64 - 1) * size as u64;
         let left_in_sample = (sample_size as u64).saturating_sub(offset) as usize;
-        payload = &payload[..payload.len().min(declared).min(left_in_sample)];
+        let fragments = declared.min(left_in_sample);
+        if payload.len() <= fragments.next_multiple_of(4) {
+            payload = &payload[..payload.len().min(fragments)];
+        }
         Ok(DataFrag {
             key_flag: flag(flags, Self::K),
             non_standard_payload: flag(flags, Self::N),

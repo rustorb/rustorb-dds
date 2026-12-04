@@ -28,8 +28,8 @@ use rustorb_rtps::udp::{
 };
 use rustorb_rtps::wlp::{self, Wlp};
 use rustorb_rtps::{
-    Endianness, EntityId, Guid, GuidPrefix, Locator, Parameter, ParameterList, PayloadKind,
-    SampleIdentity, SequenceNumber, SerializedPayload, Submessage, Time, VendorId,
+    Data, DataFrag, Endianness, EntityId, Guid, GuidPrefix, Locator, Parameter, ParameterList,
+    PayloadKind, SampleIdentity, SequenceNumber, SerializedPayload, Submessage, Time, VendorId,
 };
 use rustorb_typesupport::TopicType;
 use rustorb_xtypes::dynamic::{ContentFilter, DynamicData, DynamicType, DynamicTypeBuilderFactory};
@@ -382,6 +382,13 @@ pub(crate) struct ReaderState {
     /// payloads protected: to decode them.
     #[cfg(feature = "security")]
     pub(crate) payload_security: Option<Arc<Security>>,
+    /// The changes whose DATA_FRAGs had their payloads decoded one by one
+    /// (other implementations, #140): their samples, once put together,
+    /// are not protected as a whole. A change may be put together, then
+    /// wait for earlier ones, so it is marked until it comes out of the
+    /// reliable reader.
+    #[cfg(feature = "security")]
+    decoded_fragments: std::collections::HashSet<(Guid, SequenceNumber)>,
     /// The pools of the samples that writers of this host send by
     /// reference, when shared memory is on.
     #[cfg(feature = "shm")]
@@ -429,6 +436,8 @@ impl ReaderState {
             filter: None,
             #[cfg(feature = "security")]
             payload_security: None,
+            #[cfg(feature = "security")]
+            decoded_fragments: std::collections::HashSet::new(),
             #[cfg(feature = "shm")]
             pools: None,
         }
@@ -607,7 +616,7 @@ impl ReaderState {
     /// Reads a change received from a remote writer: its instance from
     /// the in-line key hash, or else from the value or the key payload,
     /// and what it does to the instance. `None` when it cannot be placed.
-    fn incoming(&self, c: Change) -> Option<Incoming> {
+    fn incoming(&mut self, c: Change) -> Option<Incoming> {
         let mut key_hash = None;
         let mut status = 0u8;
         let mut related_sample_identity = None;
@@ -631,7 +640,19 @@ impl ReaderState {
         #[allow(unused_mut)]
         let mut payload = c.payload;
         #[cfg(feature = "security")]
-        if let (Some(sec), Some(p)) = (&self.payload_security, payload.as_mut()) {
+        let whole = self.decoded_fragments.is_empty() || {
+            let key = (c.writer, c.sequence_number);
+            let decoded = self.decoded_fragments.remove(&key);
+            // Marks of earlier changes of the writer that never came out
+            // (given up, or replaced by a GAP) are not needed any more.
+            self.decoded_fragments
+                .retain(|(w, sn)| *w != c.writer || *sn > c.sequence_number);
+            !decoded
+        };
+        #[cfg(feature = "security")]
+        if let (Some(sec), Some(p)) = (&self.payload_security, payload.as_mut())
+            && whole
+        {
             p.bytes = sec.decode_payload(&c.writer, &p.bytes)?.into();
         }
         if let Some(p) = payload.as_mut() {
@@ -726,6 +747,17 @@ const OPENDDS: VendorId = VendorId([0x01, 0x03]);
 
 /// The vendor id that RustDDS sends.
 const RUSTDDS: VendorId = VendorId([0x01, 0x12]);
+
+/// Whether a participant of this vendor protects the payload of each
+/// DATA_FRAG on its own rather than the whole sample before it is split,
+/// with DDS Security (#140). The specification does not say which
+/// (DDSSEC13-50). Cyclone DDS 0.10 and Fast DDS 2.11 protect each
+/// DATA_FRAG; rustorb-dds up to 0.4 protected the whole sample, and still
+/// does so with itself.
+#[cfg(feature = "security")]
+fn protects_each_data_frag(vendor: VendorId) -> bool {
+    vendor != VENDOR_ID
+}
 
 /// An instance a writer has registered.
 #[derive(Debug)]
@@ -2656,6 +2688,24 @@ fn apply_sedp_events(inner: &mut Inner, events: Vec<SedpEvent>, now: Instant) {
                         {
                             w.rtps.steady_heartbeat_first(&remote);
                         }
+                        // Other implementations protect the payload of
+                        // each DATA_FRAG on its own (#140).
+                        #[cfg(feature = "security")]
+                        if let (Some(sec), Some(e)) = (&inner.security, &w.payload_encoder)
+                            && inner
+                                .spdp
+                                .participant(&remote.prefix)
+                                .is_some_and(|p| protects_each_data_frag(p.vendor_id))
+                        {
+                            w.rtps.protect_fragments(
+                                &remote,
+                                Arc::new(crate::security::FragmentsOnTheirOwn {
+                                    security: sec.clone(),
+                                    writer: local,
+                                    encoder: e.clone(),
+                                }),
+                            );
+                        }
                     }
                 } else if let Some(r) = inner.readers.get_mut(&local) {
                     let mut k = StatusMask::NONE;
@@ -3915,34 +3965,51 @@ fn user_traffic(local: GuidPrefix, inner: &mut Inner, bytes: Octets, now: Instan
             Submessage::Data(d) => {
                 let writer = Guid::new(src, d.writer_id);
                 inner.remote_writer_asserted(&writer, now);
-                for_readers(inner, d.reader_id, |st| match st.rtps.as_mut() {
-                    Some(rtps) => rtps.handle_data(writer, &d, r.timestamp),
-                    None => vec![Change {
-                        writer,
-                        sequence_number: d.writer_sn,
-                        inline_qos: d.inline_qos.clone(),
-                        payload: d.serialized_payload.clone(),
-                        timestamp: r.timestamp,
-                    }],
+                for_readers(inner, d.reader_id, |st| {
+                    // A DATA's payload is protected whole (#140).
+                    #[cfg(feature = "security")]
+                    if !st.decoded_fragments.is_empty() {
+                        st.decoded_fragments.remove(&(writer, d.writer_sn));
+                    }
+                    data(st, writer, &d, r.timestamp)
                 });
             }
             Submessage::DataFrag(d) => {
                 let writer = Guid::new(src, d.writer_id);
                 inner.remote_writer_asserted(&writer, now);
-                for_readers(inner, d.reader_id, |st| match st.rtps.as_mut() {
-                    Some(rtps) => rtps.handle_data_frag(writer, &d, r.timestamp),
-                    // Best effort: the newest incomplete samples are
-                    // kept, and only those of matched writers.
-                    None if st.matched.contains(&writer) => {
-                        let limits = st.reassembly;
-                        st.fragments
-                            .entry(writer)
-                            .or_insert_with(|| Reassembler::new(limits, Keep::Highest))
-                            .add(writer, &d, r.timestamp)
-                            .into_iter()
-                            .collect()
-                    }
-                    None => Vec::new(),
+                // Other implementations protect the payload of each
+                // DATA_FRAG on its own (#140).
+                #[cfg(feature = "security")]
+                let on_their_own = inner.security.is_some()
+                    && inner
+                        .spdp
+                        .participant(&src)
+                        .is_some_and(|p| protects_each_data_frag(p.vendor_id));
+                for_readers(inner, d.reader_id, |st| {
+                    #[cfg(feature = "security")]
+                    let decoded;
+                    #[cfg(feature = "security")]
+                    let d = match &st.payload_security {
+                        Some(sec) if on_their_own => {
+                            let Some(plain) = sec.decode_fragments(
+                                &writer,
+                                &d.serialized_payload,
+                                d.fragments_len(),
+                            ) else {
+                                return Vec::new();
+                            };
+                            decoded = DataFrag {
+                                serialized_payload: plain.into(),
+                                ..d.clone()
+                            };
+                            st.decoded_fragments.insert((writer, d.writer_sn));
+                            &decoded
+                        }
+                        _ => &d,
+                    };
+                    #[cfg(not(feature = "security"))]
+                    let d = &d;
+                    data_frag(st, writer, d, r.timestamp)
                 });
             }
             Submessage::HeartbeatFrag(h) => {
@@ -3981,6 +4048,46 @@ fn user_traffic(local: GuidPrefix, inner: &mut Inner, bytes: Octets, now: Instan
         }
     }
     acked
+}
+
+/// Takes the DATA `d` from `writer` into the reader `st`; returns the
+/// changes that come out.
+fn data(st: &mut ReaderState, writer: Guid, d: &Data, timestamp: Option<Time>) -> Vec<Change> {
+    match st.rtps.as_mut() {
+        Some(rtps) => rtps.handle_data(writer, d, timestamp),
+        None => vec![Change {
+            writer,
+            sequence_number: d.writer_sn,
+            inline_qos: d.inline_qos.clone(),
+            payload: d.serialized_payload.clone(),
+            timestamp,
+        }],
+    }
+}
+
+/// Takes the fragments in `d` from `writer` into the reader `st`; returns
+/// the changes that are complete.
+fn data_frag(
+    st: &mut ReaderState,
+    writer: Guid,
+    d: &DataFrag,
+    timestamp: Option<Time>,
+) -> Vec<Change> {
+    match st.rtps.as_mut() {
+        Some(rtps) => rtps.handle_data_frag(writer, d, timestamp),
+        // Best effort: the newest incomplete samples are kept, and only
+        // those of matched writers.
+        None if st.matched.contains(&writer) => {
+            let limits = st.reassembly;
+            st.fragments
+                .entry(writer)
+                .or_insert_with(|| Reassembler::new(limits, Keep::Highest))
+                .add(writer, d, timestamp)
+                .into_iter()
+                .collect()
+        }
+        None => Vec::new(),
+    }
 }
 
 /// Runs `f` on the local readers a submessage is for (`reader_id`, or
