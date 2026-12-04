@@ -224,7 +224,7 @@ impl Partial {
                 PayloadKind::Data
             },
             // Filled as the fragments come, zeros only for gaps.
-            data: Vec::with_capacity(d.sample_size as usize),
+            data: crate::pool::take(d.sample_size as usize),
             received: vec![false; total as usize],
             missing: total,
             inline_qos: None,

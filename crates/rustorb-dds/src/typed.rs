@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rustorb_cdr::xcdr::EncapsulationId;
 use rustorb_typesupport::{ByteOrder, Decoder, Encoder, Encoding, TopicType, XcdrFormat};
 use rustorb_xtypes::dynamic::{DynamicData, DynamicType};
 
@@ -143,8 +144,13 @@ impl<T: TopicType + 'static> SampleType<T> for Typed<T> {
         // TopicType::to_payload, with the buffer sized beforehand.
         let format = XcdrFormat::new(encoding, T::EXTENSIBILITY)
             .ok_or(rustorb_typesupport::Error::NotXcdr)?;
-        let mut enc = Encoder::xcdr_payload(format, order);
-        enc.reserve(self.last_len.load(Ordering::Relaxed));
+        // A large buffer is one the pool kept: one freed and made again
+        // for each sample costs page faults (#112).
+        let buf = rustorb_rtps::pool::take(self.last_len.load(Ordering::Relaxed));
+        let mut enc = Encoder::with_buffer(buf, order, format.encoding());
+        enc.write_octets(&EncapsulationId { format, order }.to_bytes());
+        enc.write_octets(&[0, 0]);
+        enc.set_origin(4);
         T::write(v, &mut enc)?;
         let p = enc.finish_xcdr_payload();
         self.last_len.store(p.len(), Ordering::Relaxed);
