@@ -239,8 +239,15 @@ pub struct WriterConfig {
     pub heartbeat_period: Duration,
     /// How long to wait after an ACKNACK before sending what it asks for.
     pub nack_response_delay: Duration,
-    /// The largest message to build, in octets. A change too large for
-    /// it still goes alone in a message, unless it has to be fragmented.
+    /// The largest message to build, in octets (default 48 KiB). A
+    /// change too large for it still goes alone in a message, unless it
+    /// has to be fragmented.
+    ///
+    /// Each datagram has a cost of its own on the way through the
+    /// system, whatever its size: on Linux a 256 KiB sample makes its
+    /// round trip in about half the time in 48 KiB messages as in 16 KiB
+    /// ones (#112). A change of up to 64 KiB already goes in one datagram
+    /// as DATA.
     pub max_message_size: usize,
     /// When and how to send a change as DATA_FRAG.
     pub fragmentation: Fragmentation,
@@ -273,7 +280,7 @@ impl Default for WriterConfig {
         WriterConfig {
             heartbeat_period: Duration::from_secs(1),
             nack_response_delay: Duration::ZERO,
-            max_message_size: 16 * 1024,
+            max_message_size: 48 * 1024,
             fragmentation: Fragmentation::default(),
             acknowledgment_batch: 1,
             acknowledgment_delay: Duration::ZERO,
