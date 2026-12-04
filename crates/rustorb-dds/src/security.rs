@@ -1759,6 +1759,30 @@ impl Security {
             .ok()
     }
 
+    /// Decodes the payload of a DATA_FRAG of `writer` protected on its
+    /// own (as Cyclone DDS and Fast DDS send it, see
+    /// [`FragmentsOnTheirOwn`]): the
+    /// `len` octets of its fragments.
+    pub(crate) fn decode_fragments(
+        &self,
+        writer: &Guid,
+        payload: &[u8],
+        len: usize,
+    ) -> Option<Vec<u8>> {
+        let header = crypto::header_of(payload).ok()?;
+        // The payload may end with the octets that pad the submessage. With
+        // AES-GMAC the fragments are not length-prefixed and the
+        // CryptoFooter (no receiver-specific MACs) ends the payload.
+        let gcm = matches!(header.kind[3], 2 | 4);
+        let payload = if gcm {
+            payload
+        } else {
+            payload.get(..crypto::CryptoHeader::LEN + len + 20)?
+        };
+        let plain = self.decode_payload(writer, payload)?;
+        (plain.len() == len).then_some(plain)
+    }
+
     /// The datagrams due, and the peers that became ready.
     pub(crate) fn poll(&self, now: Instant) -> (Vec<Outgoing>, Vec<PeerEvent>) {
         let mut g = self.state();
@@ -2147,5 +2171,35 @@ mod tests {
         replier.participant_discovered(d_requester, t);
         let (reply, _) = replier.poll(t);
         assert!(!reply.is_empty());
+    }
+}
+
+/// The protection of the DATA_FRAGs a local writer sends to a reader that
+/// expects the payload of each DATA_FRAG protected on its own (Cyclone
+/// DDS, Fast DDS): the sample is decoded, split, and each DATA_FRAG's payload
+/// encoded with the writer's key material.
+#[derive(Debug)]
+pub(crate) struct FragmentsOnTheirOwn {
+    pub(crate) security: Arc<Security>,
+    pub(crate) writer: Guid,
+    pub(crate) encoder: Arc<Encoder>,
+}
+
+impl rustorb_rtps::frag::FragmentProtection for FragmentsOnTheirOwn {
+    fn unprotect(&self, payload: &[u8]) -> Option<rustorb_rtps::Octets> {
+        self.security
+            .decode_payload(&self.writer, payload)
+            .map(Into::into)
+    }
+
+    fn protect(&self, fragments: &[u8]) -> Vec<u8> {
+        self.encoder.encode_payload(fragments)
+    }
+
+    fn overhead(&self) -> usize {
+        // CryptoHeader, the CryptoContent's length (AES-GCM) and the
+        // CryptoFooter without receiver-specific MACs; then the padding
+        // of the submessage.
+        crypto::CryptoHeader::LEN + 4 + 20 + 3
     }
 }

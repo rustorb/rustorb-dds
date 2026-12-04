@@ -27,9 +27,12 @@
 
 use crate::fasthash::FastMap;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::frag::{self, Fragmentation, Keep, MESSAGE_OVERHEAD, Reassembler, ReassemblyLimits};
+use crate::frag::{
+    self, FragmentProtection, Fragmentation, Keep, MESSAGE_OVERHEAD, Reassembler, ReassemblyLimits,
+};
 use crate::message::{Header, Message};
 use crate::parameter::ParameterList;
 use crate::submessage::{
@@ -113,12 +116,35 @@ impl Batcher {
         c: &Change,
         frag: &Fragmentation,
         fragments: Option<&BTreeSet<u32>>,
+        protection: Option<&dyn FragmentProtection>,
     ) {
         if !frag.needed(c) {
             self.push_timestamped(c.timestamp, data(reader_id, c), frag::data_len(c));
             return;
         }
-        for d in frag.data_frags(reader_id, c, fragments, self.max_size) {
+        let plain;
+        let (c, overhead) = match protection.zip(c.payload.as_ref()) {
+            Some((pr, p)) => match pr.unprotect(&p.bytes) {
+                Some(bytes) => {
+                    plain = Change {
+                        payload: Some(SerializedPayload {
+                            kind: p.kind,
+                            bytes,
+                        }),
+                        ..c.clone()
+                    };
+                    (&plain, pr.overhead())
+                }
+                None => (c, 0),
+            },
+            None => (c, 0),
+        };
+        for mut d in frag.data_frags(reader_id, c, fragments, self.max_size, overhead) {
+            if overhead > 0
+                && let Some(pr) = protection
+            {
+                d.serialized_payload = pr.protect(&d.serialized_payload).into();
+            }
             let size = 36
                 + frag::inline_qos_len(d.inline_qos.as_ref())
                 + d.serialized_payload.len().next_multiple_of(4);
@@ -330,6 +356,9 @@ struct ReaderProxy {
     /// The HEARTBEATs to this reader give the start of its range as the
     /// first sequence number (see [`ReliableWriter::steady_heartbeat_first`]).
     steady_first: bool,
+    /// How the DATA_FRAGs to this reader are protected, when on their own
+    /// (see [`ReliableWriter::protect_fragments`]).
+    protection: Option<Arc<dyn FragmentProtection>>,
 }
 
 impl ReaderProxy {
@@ -558,6 +587,7 @@ impl ReliableWriter {
             // data from a writer once they have its HEARTBEAT).
             heartbeat_due: m.reliable,
             steady_first: false,
+            protection: None,
         });
         p.unicast = m.unicast;
         p.multicast = m.multicast;
@@ -573,6 +603,15 @@ impl ReliableWriter {
     pub fn steady_heartbeat_first(&mut self, reader: &Guid) {
         if let Some(p) = self.readers.get_mut(reader) {
             p.steady_first = true;
+        }
+    }
+
+    /// Has the DATA_FRAGs to `reader` protected each on its own by
+    /// `protection`, as the reader's implementation expects (see
+    /// [`FragmentProtection`]).
+    pub fn protect_fragments(&mut self, reader: &Guid, protection: Arc<dyn FragmentProtection>) {
+        if let Some(p) = self.readers.get_mut(reader) {
+            p.protection = Some(protection);
         }
     }
 
@@ -732,7 +771,7 @@ impl ReliableWriter {
                     let from = SequenceNumber(p.highest_sent.0 + 1);
                     for (sn, c) in self.history.range(from..) {
                         if self.directed.get(sn).is_none_or(|r| *r == g) {
-                            b.push_change(g.entity_id, c, &frag, None);
+                            b.push_change(g.entity_id, c, &frag, None, p.protection.as_deref());
                         }
                     }
                     p.highest_sent = self.last_sn;
@@ -796,7 +835,13 @@ impl ReliableWriter {
                                 }
                                 _ => size,
                             };
-                            b.push_change(g.entity_id, c, &frag, fragments.as_ref());
+                            b.push_change(
+                                g.entity_id,
+                                c,
+                                &frag,
+                                fragments.as_ref(),
+                                p.protection.as_deref(),
+                            );
                             budget = budget.saturating_sub(cost.max(1));
                         }
                         None => missing.push(sn),
@@ -823,7 +868,7 @@ impl ReliableWriter {
                         );
                     }
                     likely_missed |= frag.needed(c);
-                    b.push_change(g.entity_id, c, &frag, None);
+                    b.push_change(g.entity_id, c, &frag, None, p.protection.as_deref());
                     next = SequenceNumber(sn.0 + 1);
                 }
                 if next <= self.last_sn {
@@ -2335,6 +2380,83 @@ mod tests {
         assert_eq!(got[1].payload, big(3, 4000));
         acknacks(&mut w, &r.poll(t), t);
         assert!(w.is_all_acked());
+    }
+
+    /// A toy protection: the history holds the sample after two octets
+    /// 0xAA; a DATA_FRAG's payload is the fragments between 0xC0 and three
+    /// octets 0xF0.
+    #[derive(Debug)]
+    struct Toy;
+
+    impl FragmentProtection for Toy {
+        fn unprotect(&self, payload: &[u8]) -> Option<crate::Octets> {
+            payload
+                .strip_prefix(&[0xAA, 0xAA])
+                .map(|p| p.to_vec().into())
+        }
+        fn protect(&self, fragments: &[u8]) -> Vec<u8> {
+            let mut out = vec![0xC0];
+            out.extend_from_slice(fragments);
+            out.extend_from_slice(&[0xF0; 3]);
+            out
+        }
+        fn overhead(&self) -> usize {
+            4
+        }
+    }
+
+    #[test]
+    fn fragments_protected_on_their_own_for_one_reader() {
+        let t = Instant::now();
+        let mut w = ReliableWriter::new(wguid(), VendorId::UNKNOWN, frag_config());
+        w.add_reader(rguid(2), loc(2), vec![]);
+        w.add_reader(rguid(3), loc(3), vec![]);
+        w.protect_fragments(&rguid(3), Arc::new(Toy));
+        let plain = big(2, 4000).unwrap().bytes;
+        let mut protected = vec![0xAA, 0xAA];
+        protected.extend_from_slice(&plain);
+        w.add_change(
+            None,
+            Some(SerializedPayload {
+                kind: PayloadKind::Data,
+                bytes: protected.clone().into(),
+            }),
+        );
+        let out = w.poll(t);
+        assert!(out.iter().all(|o| o.bytes.len() <= 1200));
+        let frags = |port: u16| -> Vec<DataFrag> {
+            let o: Vec<Outgoing> = out
+                .iter()
+                .filter(|o| o.locators == loc(port))
+                .cloned()
+                .collect();
+            subs(&o)
+                .into_iter()
+                .filter_map(|s| match s {
+                    Submessage::DataFrag(d) => Some(d),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Reader 2: the protected sample, split.
+        let whole: Vec<u8> = frags(2)
+            .iter()
+            .flat_map(|d| d.serialized_payload.to_vec())
+            .collect();
+        assert_eq!(whole, protected);
+        // Reader 3: the unprotected sample, split, each payload protected
+        // and read back whole (longer than its fragments).
+        let f3 = frags(3);
+        assert!(f3.len() > 1);
+        let mut whole = Vec::new();
+        for d in &f3 {
+            assert_eq!(d.sample_size as usize, plain.len());
+            let p = &d.serialized_payload;
+            assert_eq!(p.len(), d.fragments_len() + 4);
+            assert_eq!((p[0], &p[p.len() - 3..]), (0xC0, &[0xF0; 3][..]));
+            whole.extend_from_slice(&p[1..p.len() - 3]);
+        }
+        assert_eq!(whole, plain.to_vec());
     }
 
     #[test]

@@ -164,7 +164,10 @@ configuration: `RUSTORB_DDS_SECURITY` for the `hello_world` example,
 `CYCLONEDDS_URI` for Cyclone DDS, `FASTRTPS_DEFAULT_PROFILES_FILE` for
 Fast DDS. The `-secure-rtps-reliable` cases are the reliable ones with
 the same and whole RTPS messages encrypted too (`rtps_protection_kind`
-ENCRYPT). The Python and C++ `hello_world` examples take the same
+ENCRYPT). The `-secure-large` cases send `LARGE_SIZE` samples (as
+DATA_FRAG) reliably with the data encrypted and losses on the rustorb
+side, the `-secure-sign-large` ones with the data signed
+(`security-SIGN`, rustorb-dds#140). The Python and C++ `hello_world` examples take the same
 `RUSTORB_DDS_SECURITY` file and pass it as the PROPERTY of the
 participant QoS (rustorb-dds#69): `-to-python-secure`,
 `python-to-*-secure` and `*-cpp-secure-rtps-reliable`. rustorb's private
@@ -274,6 +277,14 @@ Found on the way:
   certificate signed by an EC CA, Fast DDS announced `ECDSA-SHA256` as
   its `c.dsign_algo` and the handshake failed, so the cases use EC keys
   only.
+- DDS Security with DATA_FRAG (rustorb-dds#140): Cyclone DDS 0.10.4
+  and Fast DDS 2.11.2 protect the payload of each DATA_FRAG on its own:
+  each starts with a CryptoHeader and ends with a CryptoFooter, while
+  sampleSize and the fragment numbers are those of the unprotected
+  sample. rustorb-dds protected the whole sample, then split it, so
+  protected samples of 64 KiB or more were lost both ways; it now does
+  as they do with every other vendor, and keeps the whole sample with
+  rustorb-dds.
 
 - Fast DDS 2.11 sends its first ACKNACK with `readerSNState.base = 0`
   and no bits, which 8.3.5.5 calls invalid. rustorb-rtps used to drop

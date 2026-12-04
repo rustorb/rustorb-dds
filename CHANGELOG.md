@@ -8,6 +8,25 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ## [Unreleased]
 
+### Fixed
+
+- With DDS Security protecting the data, samples sent as DATA_FRAG
+  (about 64 KiB or larger) were lost both ways between rustorb-dds and
+  Cyclone DDS or Fast DDS (#140). Cyclone DDS 0.10 and Fast DDS 2.11
+  protect the payload of each DATA_FRAG on its own, where rustorb-dds
+  protected the whole sample before splitting it; the DDS Security
+  specification does not say which (DDSSEC13-50). With a participant of
+  another vendor (a vendor id other than rustorb-dds's), rustorb-dds now
+  does as they do: it decodes the payload of each DATA_FRAG before
+  putting the sample together, and splits the unprotected sample and
+  encodes each DATA_FRAG's payload when it sends. Between rustorb-dds
+  participants nothing changes, so earlier versions still get large
+  protected samples.
+  rustorb-rtps: `DataFrag` keeps a payload longer than its fragments
+  whole instead of rejecting it (`DataFrag::fragments_len`), and
+  `ReliableWriter::protect_fragments` takes a `frag::FragmentProtection`
+  for one reader.
+
 ### Changed
 
 - With shared memory, `DataWriter::write` puts a sample serialized in

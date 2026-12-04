@@ -150,7 +150,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 | 認証 DDS:Auth:PKI-DH | ✅ | X.509（EC P-256、RSA 2048）、DH MODP-2048-256、ECDH P-256 |
 | 暗号化された秘密鍵、CRL、OCSP | ✅ | CRL と OCSP の property の名前は rustorb 独自（規格にない） |
 | アクセス制御 DDS:Access:Permissions（governance、permissions、S/MIME 署名） | ✅ | |
-| 暗号 DDS:Crypto:AES-GCM-GMAC（RTPS メッセージ、submessage、payload） | ✅ | ENCRYPT と SIGN |
+| 暗号 DDS:Crypto:AES-GCM-GMAC（RTPS メッセージ、submessage、payload） | ✅ | ENCRYPT と SIGN。DATA_FRAG の payload は、他の実装（vendor id が rustorb-dds のものでない相手）とは DATA_FRAG ごとに守る（Cyclone DDS 0.10、Fast DDS 2.11 と同じ）。rustorb-dds どうしでは、これまでどおり分ける前の標本全体を守る。仕様はどちらとも書いていない（DDSSEC13-50）（#140） |
 | secure SEDP、secure WLP、DCPSParticipantsSecure（7.5.1.6） | ✅ | |
 | Logging DDS:Logging:DDS_LogTopic（9.6、10.6） | 🟡 | ファイルと `DDS:Security:LogTopicV2`。LoggerListener、旧 `DDS:Security:LogTopic` はない |
 | Data Tagging DDS:Tagging:DDS_Discovery（9.7） | 🟡 | Rust の QoS だけ |

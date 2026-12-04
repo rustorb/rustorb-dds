@@ -156,12 +156,14 @@ C++ と Python の例 `hello_world` も `RUSTORB_DDS_SECURITY` を読む。
 - `enable_discovery_protection` の topic の endpoint は secure SEDP（`DCPSPublicationsSecure` など）で、`enable_liveliness_protection` なら secure WLP で告知する。これらの endpoint にも鍵がある（9.8.9.3）。
 - `enable_discovery_protection` のとき、認証の済んだ相手とは secure SPDP（`DCPSParticipantsSecure`、7.5.1.6）でも参加者のデータを交わす（reliable、transient local、KEEP_LAST 1）。参加者の削除もそこで送り、相手の ack を最大 300 ms 待つ。secure SPDP でデータを受け取った相手については、平文 SPDP からはデータの変更も dispose も受け取らず、lease の更新だけに使う。
 - SPDP と stateless、volatile のメッセージは bootstrap なので RTPS protection の外に置く（7.5.7）。
+- DATA_FRAG で送る大きな標本の payload: Cyclone DDS 0.10 と Fast DDS 2.11 は DATA_FRAG の submessage ごとに payload を encode する（sampleSize と断片番号は守る前の標本のもの）。rustorb-dds は 0.4 まで、分ける前に標本全体を encode していた。仕様はどちらとも決めていない（DDSSEC13-50）ので、vendor id が rustorb-dds のものでない相手とは、他の実装に合わせる: その writer からの DATA_FRAG は submessage ごとに decode してから組み立て、その reader へは守る前の標本を分けて DATA_FRAG ごとに encode する。rustorb-dds どうしでは標本全体のままで、前の版とも通じる（#140）。
 
 ## 確かめたこと
 
 - `tests/security.rs`（守られた topic の送受信、permissions による拒否、認証しない参加者の無視、secure SPDP での削除）、暗号化された秘密鍵と、CRL で失効した相手の拒否、ログのファイルとトピック（grant のある参加者だけが読める）、permissions の data tags、identity の失効と鍵の更新（あとで match した reader が古い revision のサンプルを読めること）、OCSP（この process の中の responder で、作るときの確認と、あとで revoked になった相手の失効）（#73）、C ABI・C++・Java・Python の PROPERTY からの設定の試験、`tests/psk.rs`（PSK のプラグインだけの参加者どうしの送受信と、別のパスフレーズや PSK のない参加者が discovery さえしないこと、PROPERTY からの SIGN と AES-128、`_extra` のパスフレーズでの入れ替え、governance の `rtps_psk_protection_kind` と PKI-DH の組み合わせ）（#84）と `rustorb-dds-security` の単体試験（`tests/revocation.rs`: 鍵の形式ごとの復号、誤ったパスワード、期限切れや別の CA の CRL。`tests/ocsp.rs`: 応答の署名（委ねた responder を含む）、SHA-1 と SHA-256 の CertID、HTTP の問い合わせ、stapling）。
 - 守られた topic の pcap に平文の標本がなく、メッセージが SRTPS で守られていること。
 - `interop/run.sh` の `-secure` の 16 ケース: Cyclone DDS 0.10.4、Fast DDS 2.11.2 と 2 方向で、best-effort（discovery、liveliness、metadata、data を暗号化）と、RTPS メッセージ全体も暗号化した reliable。Rust の例に加えて、Python（best-effort）と C++（reliable）の例が PROPERTY で設定したもの（#69）。RTPS protection SIGN も手で試して通った。#73 からは、rustorb 側の秘密鍵を暗号化し（`dds.sec.auth.password`）、別の証明書を失効させた CRL を与えている。相手ごとに合わせたことは `interop/README.md` にある。
+- `interop/run.sh` の `-secure-large` と `-secure-sign-large`（#140）: data を暗号化して（rustorb 側で損失を入れて）、または署名して、300,000 octet の標本を reliable で、Cyclone DDS 0.10.4、Fast DDS 2.11.2 と 2 方向。
 
 ## 未対応
 
