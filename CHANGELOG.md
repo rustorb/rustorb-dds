@@ -27,6 +27,18 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   `ReliableWriter::protect_fragments` takes a `frag::FragmentProtection`
   for one reader.
 
+- A sample of 1 MiB took 2 to 3 times as long to go and come back when
+  smaller samples had gone before it (#112): the buffers a sample is
+  serialized into and put together in from DATA_FRAGs were made and freed
+  for each sample, and glibc, depending on what it had freed before, gave
+  them back to the system each time, so that every page faulted again
+  (about 450 faults for each round trip). Buffers of 64 KiB or more now
+  go to a small pool (at most 8 of them, 16 MiB in all) when the last
+  sample sharing one goes, and the next sample of about that size takes
+  one from there. 1 MiB round trips after 64 KiB ones: 2.2 to 3.4 ms →
+  1.5 to 1.7 ms (container, median). This needs rustorb-cdr and
+  rustorb-typesupport 0.8.1 (`Encoder::with_buffer`).
+
 ### Changed
 
 - With shared memory, `DataWriter::write` puts a sample serialized in

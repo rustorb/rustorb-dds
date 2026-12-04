@@ -10,11 +10,23 @@ use std::fmt;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
+use crate::pool;
+
+/// The buffer of [`Octets`]: a large one goes back to the [`pool`] when
+/// the last `Octets` sharing it goes.
+struct Buffer(Vec<u8>);
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        pool::put(std::mem::take(&mut self.0));
+    }
+}
+
 /// A slice of a shared buffer. Cloning it, or taking a slice of it with
 /// [`Octets::slice`], copies nothing.
 #[derive(Clone)]
 pub struct Octets {
-    buf: Arc<Vec<u8>>,
+    buf: Arc<Buffer>,
     start: usize,
     end: usize,
 }
@@ -58,10 +70,10 @@ impl Octets {
     /// The octets as a vector of their own: without a copy when nothing
     /// else shares them and they are the whole buffer.
     pub fn into_vec(self) -> Vec<u8> {
-        if self.start == 0 && self.end == self.buf.len() {
+        if self.start == 0 && self.end == self.buf.0.len() {
             match Arc::try_unwrap(self.buf) {
-                Ok(v) => v,
-                Err(buf) => buf.to_vec(),
+                Ok(mut b) => std::mem::take(&mut b.0),
+                Err(buf) => buf.0.to_vec(),
             }
         } else {
             self.to_vec()
@@ -78,7 +90,7 @@ impl Default for Octets {
 impl Deref for Octets {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.buf[self.start..self.end]
+        &self.buf.0[self.start..self.end]
     }
 }
 
@@ -92,7 +104,7 @@ impl From<Vec<u8>> for Octets {
     fn from(v: Vec<u8>) -> Self {
         let end = v.len();
         Octets {
-            buf: Arc::new(v),
+            buf: Arc::new(Buffer(v)),
             start: 0,
             end,
         }

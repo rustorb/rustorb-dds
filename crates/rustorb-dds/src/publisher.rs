@@ -297,9 +297,9 @@ impl<T> DataWriter<T> {
             return Ok(payload.into());
         };
         slot.bytes_mut()[..payload.len()].copy_from_slice(&payload);
-        Ok(crate::instance::Payload::Loaned(
-            slot.publish(payload.len()),
-        ))
+        let len = payload.len();
+        rustorb_rtps::pool::put(payload);
+        Ok(crate::instance::Payload::Loaned(slot.publish(len)))
     }
 
     /// Registers the instance of `instance` (whose key members are what

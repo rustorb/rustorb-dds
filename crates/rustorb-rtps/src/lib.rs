@@ -56,6 +56,7 @@ mod message;
 mod octets;
 mod parameter;
 pub mod pl;
+pub mod pool;
 pub mod qos;
 pub mod receiver;
 pub mod reliable;

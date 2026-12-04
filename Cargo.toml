@@ -44,8 +44,8 @@ memmap2 = "0.9"
 # The shared parts of rustorb (rustorb/rustorb#114); 0.5.0 and later write
 # the XCDR2 encapsulation identifiers of DDS-XTypes Table 60.
 # Both are MIT OR Apache-2.0; the GPL generator is never a dependency.
-rustorb-cdr = "0.8.0"
-rustorb-typesupport = "0.8.0"
+rustorb-cdr = "0.8.1"
+rustorb-typesupport = "0.8.1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -12,6 +12,7 @@ categories.workspace = true
 readme.workspace = true
 
 [dependencies]
+rustorb-cdr.workspace = true
 rustorb-rtps.workspace = true
 rustorb-xtypes.workspace = true
 rustorb-typesupport.workspace = true
