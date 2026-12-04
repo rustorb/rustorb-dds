@@ -306,6 +306,77 @@ fn copied_to_a_reader_without_shared_memory() {
     );
 }
 
+/// A frame written with `write`, not loaned.
+fn frame(i: u32) -> Frame {
+    let mut f = Frame {
+        id: i,
+        len: 3,
+        stamp: u64::from(i) * 1000,
+        data: [0; 16384],
+    };
+    f.data[..3].copy_from_slice(b"abc");
+    f.data[16383] = i as u8;
+    f
+}
+
+#[test]
+fn large_written_samples_go_by_reference() {
+    let (a, b, c) = (
+        participant(92, true),
+        participant(92, true),
+        participant(92, false),
+    );
+    let w = writer::<Frame>(&a, "Written", History::KeepLast(4));
+    let r = reader::<Frame>(&b, "Written");
+    assert!(w.wait_for_subscriptions(1, WAIT));
+    assert!(r.wait_for_publications(1, WAIT));
+    for i in 0..5 {
+        w.write(&frame(i)).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for (i, s) in take_n(&r, 5).iter().enumerate() {
+        let f = s.data.as_ref().unwrap();
+        assert!(f.is_shared(), "in the writer's pool");
+        check_frame(f, i as u32);
+    }
+    // With a reader that shared memory does not reach, they are sent.
+    let udp = reader::<Frame>(&c, "Written");
+    assert!(w.wait_for_subscriptions(2, WAIT));
+    assert!(udp.wait_for_publications(1, WAIT));
+    for i in 5..10 {
+        w.write(&frame(i)).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for r in [&r, &udp] {
+        for (i, s) in take_n(r, 5).iter().enumerate() {
+            let f = s.data.as_ref().unwrap();
+            assert!(!f.is_shared(), "sent");
+            check_frame(f, 5 + i as u32);
+        }
+    }
+}
+
+#[test]
+fn small_written_samples_are_sent() {
+    let (a, b) = (participant(93, true), participant(93, true));
+    let w = writer::<KeyedFrame>(&a, "Small", History::KeepLast(4));
+    let r = reader::<KeyedFrame>(&b, "Small");
+    assert!(w.wait_for_subscriptions(1, WAIT));
+    assert!(r.wait_for_publications(1, WAIT));
+    let mut f = KeyedFrame {
+        id: 1,
+        len: 0,
+        stamp: 0,
+        data: [0; 1024],
+    };
+    f.set(1);
+    w.write(&f).unwrap();
+    let got = take_n(&r, 1);
+    let g = got[0].data.as_ref().unwrap();
+    assert!(!g.is_shared(), "through the ring");
+    assert_eq!(g.get(), 1);
+}
+
 #[test]
 fn keyed_samples() {
     let (a, b) = (participant(97, true), participant(97, true));

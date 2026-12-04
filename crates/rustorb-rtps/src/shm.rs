@@ -564,6 +564,8 @@ pub struct Pool {
     data: usize,
     /// The file, removed when the writer's pool goes; `None` in readers.
     path: Option<PathBuf>,
+    /// The slot after the one the writer took last, where it looks first.
+    next: AtomicU32,
 }
 
 // SAFETY: the control words are atomics; a slot's data is written only by
@@ -615,6 +617,7 @@ impl Pool {
             slot_size,
             data,
             path: Some(path),
+            next: AtomicU32::new(0),
         };
         pool.word(8).store(u64::from(slots), Ordering::Relaxed);
         pool.word(16).store(slot_size as u64, Ordering::Relaxed);
@@ -661,6 +664,7 @@ impl Pool {
             slot_size,
             data,
             path: None,
+            next: AtomicU32::new(0),
         }))
     }
 
@@ -706,8 +710,14 @@ impl Pool {
 
     /// Takes a free slot for the writer; `None` if every slot is held. It
     /// holds zeros the first time, then the sample it held last.
+    ///
+    /// It takes the slots in turn, so that a sample stays readable for as
+    /// long as it can after the writer lets it go, for a reader that is
+    /// behind.
     pub fn acquire(self: &Arc<Self>) -> Option<PoolSlot> {
-        for i in 0..self.slots {
+        let start = self.next.load(Ordering::Relaxed);
+        for k in 0..self.slots {
+            let i = (start + k) % self.slots;
             let s = self.state(i);
             let v = s.load(Ordering::Acquire);
             if v & 0xffff_ffff != 0 {
@@ -722,6 +732,7 @@ impl Pool {
             )
             .is_ok()
             {
+                self.next.store((i + 1) % self.slots, Ordering::Relaxed);
                 return Some(PoolSlot(PoolLoan {
                     pool: self.clone(),
                     index: i,
