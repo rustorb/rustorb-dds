@@ -67,6 +67,8 @@ options:
                       (when this process started)
   --security FILE     DDS Security, the dds.sec.* properties in FILE, one
                       name=value per line (feature `security`)
+  --default-malloc    leave the C library's allocator as it is; otherwise
+                      it keeps the memory freed (keep_freed_memory, #152)
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,8 @@ struct Opts {
     participants: u32,
     start: Option<std::time::SystemTime>,
     security: Option<std::path::PathBuf>,
+    /// Leave the allocator as it is (`--default-malloc`).
+    default_malloc: bool,
 }
 
 type BoxError = Box<dyn std::error::Error>;
@@ -162,6 +166,7 @@ fn parse(args: &[String]) -> Result<Opts, BoxError> {
         participants: 2,
         start: None,
         security: None,
+        default_malloc: false,
     };
     let mut it = args[1..].iter();
     let secs = |v: &str| -> Result<Duration, BoxError> { Ok(Duration::from_secs_f64(v.parse()?)) };
@@ -211,6 +216,7 @@ fn parse(args: &[String]) -> Result<Opts, BoxError> {
                 o.start = Some(std::time::UNIX_EPOCH + Duration::from_secs_f64(value()?.parse()?))
             }
             "--security" => o.security = Some(value()?.into()),
+            "--default-malloc" => o.default_malloc = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown option {other:?}\n\n{USAGE}").into()),
         }
@@ -1208,6 +1214,12 @@ fn subscribe(o: &Opts, eps: &mut [Box<dyn Endpoint>]) -> Result<(), BoxError> {
 
 fn run(args: &[String]) -> Result<(), BoxError> {
     let o = parse(args)?;
+    if !o.default_malloc {
+        // A sub taking batches of large samples otherwise faults on every
+        // page of them (#152), as an application might; this measures
+        // the transport.
+        rustorb_dds::keep_freed_memory();
+    }
     if o.mode == Mode::Disc {
         return discovery(&o);
     }
