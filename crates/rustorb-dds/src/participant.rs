@@ -15,6 +15,7 @@ use rustorb_rtps::frag::{Keep, Reassembler, ReassemblyLimits};
 use rustorb_rtps::pl::pid;
 use rustorb_rtps::qos::{DurabilityKind, LivelinessKind, ReliabilityKind};
 use rustorb_rtps::receiver::receive_shared;
+use rustorb_rtps::reliable::Outgoing;
 use rustorb_rtps::reliable::{
     Change, MatchedReader, ReaderConfig, ReliableReader, ReliableWriter, WriterConfig,
 };
@@ -1573,6 +1574,15 @@ impl Shared {
     /// through shared memory if the peer has a locator of it that can be
     /// used, else to its other locators. Whether some send went, and the
     /// last error.
+    /// Sends `out` (made with the lock held, sent without it), then hands
+    /// out the status changes noted ([`Self::flush`]).
+    pub(crate) fn send_all(&self, out: Vec<Outgoing>) {
+        for o in out {
+            let _ = self.send(&o.bytes, &o.locators);
+        }
+        self.flush();
+    }
+
     pub(crate) fn send(&self, bytes: &[u8], locators: &[Locator]) -> (bool, Option<io::Error>) {
         #[cfg(feature = "security")]
         let encoded;
@@ -4090,6 +4100,37 @@ fn data_frag(
     }
 }
 
+/// After samples were taken from the reader `guid`: delivers the
+/// changes its reliable reader held back for want of room (#112), and
+/// returns the ACKNACKs that let their writers go on, to send without
+/// the lock ([`Shared::send_all`]).
+pub(crate) fn release_held(inner: &mut Inner, guid: &Guid) -> Vec<Outgoing> {
+    let Some(st) = inner.readers.get_mut(guid) else {
+        return Vec::new();
+    };
+    let room = st.samples.room();
+    let Some(rtps) = st.rtps.as_mut() else {
+        return Vec::new();
+    };
+    if room == Some(0) || !rtps.holds() {
+        return Vec::new();
+    }
+    rtps.set_room(room);
+    let now = Instant::now();
+    let changes = rtps.release(now);
+    let acks = rtps.poll(now);
+    for c in changes {
+        let Some(c) = st.incoming(c) else {
+            continue;
+        };
+        let k = st.accept(c);
+        if !k.is_empty() {
+            inner.pending.push((*guid, k));
+        }
+    }
+    acks
+}
+
 /// Runs `f` on the local readers a submessage is for (`reader_id`, or
 /// every reader when it is `ENTITYID_UNKNOWN`) and keeps the changes it
 /// returns.
@@ -4101,6 +4142,12 @@ fn for_readers(
     for (rg, st) in inner.readers.iter_mut() {
         if reader_id != EntityId::UNKNOWN && reader_id != rg.entity_id {
             continue;
+        }
+        // A reliable KEEP_ALL reader at its `max_samples` holds back
+        // what does not fit, unacknowledged, rather than rejecting it.
+        let room = st.samples.room();
+        if let Some(rtps) = st.rtps.as_mut() {
+            rtps.set_room(room);
         }
         for c in f(st) {
             let Some(c) = st.incoming(c) else {

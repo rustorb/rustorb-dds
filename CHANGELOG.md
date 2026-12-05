@@ -41,6 +41,19 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Changed
 
+- Reliable messages are up to 48 KiB, from 16 KiB
+  (`WriterConfig::max_message_size`): a sample sent in DATA_FRAGs goes in
+  a third as many datagrams (#112). Round trips (container, UDP, median):
+  64 KiB 180 → 138 µs, 256 KiB 440 → 318 µs, 1 MiB 1.57 → 1.18 ms;
+  reliable throughput of 256 KiB samples 15.6 → 23.9 Gbit/s.
+- A reliable KEEP_ALL reader with `max_samples` no longer rejects (and so
+  loses) the samples that do not fit: it holds them back without
+  acknowledging them until the application takes some, and the writer
+  waits as for any reader that has not acknowledged (DDS 1.4, 2.2.3.19)
+  (#112). `rustorb-dds-perf sub` uses such a reader (1000 samples) when
+  reliable too, so that a sub slower than its pub no longer grows without
+  bound (over 1 GiB with 256 KiB samples).
+
 - With shared memory, `DataWriter::write` puts a sample serialized in
   16 KiB or more into a slot of the writer's pool, as for a loaned
   sample, when the writer would send loaned samples by reference (every

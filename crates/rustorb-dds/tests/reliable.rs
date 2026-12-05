@@ -272,3 +272,56 @@ fn reliability_matching() {
         .unwrap();
     assert_eq!(take_n(&best_effort, 1), [9]);
 }
+
+#[test]
+fn a_full_reader_holds_samples_back_until_some_are_taken() {
+    // A reliable KEEP_ALL reader with room for 3 samples: what does not
+    // fit is neither rejected nor lost, but not acknowledged, and the
+    // writer (8 at most unacknowledged) waits for it to be taken (#112).
+    let a = participant(85, None);
+    let b = participant(85, None);
+    let writer = a
+        .create_publisher()
+        .unwrap()
+        .create_datawriter_with_qos(
+            &a.create_topic::<Greeting>("held").unwrap(),
+            keep_all_writer(Some(8)),
+        )
+        .unwrap();
+    let mut qos = reliable_reader();
+    qos.resource_limits.max_samples = Some(3);
+    let reader = b
+        .create_subscriber()
+        .unwrap()
+        .create_datareader_with_qos(&b.create_topic::<Greeting>("held").unwrap(), qos)
+        .unwrap();
+    wait_matched(&writer, &reader);
+    for i in 1..=6 {
+        writer.write(&greeting(i)).unwrap();
+    }
+    // The reader has 3, the other 3 wait unacknowledged.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(matches!(
+        writer.wait_for_acknowledgments(Duration::from_millis(200)),
+        Err(Error::Timeout)
+    ));
+    let first: Vec<u32> = reader
+        .take()
+        .into_iter()
+        .filter_map(|s| s.data)
+        .map(|d| d.index)
+        .collect();
+    assert_eq!(first, [1, 2, 3]);
+    // Taking makes room: the rest comes, and 100 more through the same
+    // 3 samples of room.
+    let writing = std::thread::spawn(move || {
+        for i in 7..=106 {
+            writer.write(&greeting(i)).unwrap();
+        }
+        writer.wait_for_acknowledgments(WAIT).unwrap();
+    });
+    let rest = take_n(&reader, 103);
+    writing.join().unwrap();
+    assert_eq!(rest, (4..=106).collect::<Vec<_>>());
+    assert_eq!(reader.sample_rejected_status().total_count, 0);
+}

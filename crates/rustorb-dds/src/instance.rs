@@ -414,6 +414,17 @@ impl ReaderHistory {
         })
     }
 
+    /// How many more samples a KEEP_ALL history with `max_samples` has
+    /// room for; `None` when it has no such limit.
+    pub(crate) fn room(&self) -> Option<usize> {
+        if self.history != History::KeepAll {
+            return None;
+        }
+        let max = self.limits.max_samples?.max(1);
+        let total: usize = self.instances.values().map(|i| i.samples.len()).sum();
+        Some(max.saturating_sub(total))
+    }
+
     /// The rejected count, to tell whether an `accept` rejected.
     pub(crate) fn rejected_count(&self) -> u32 {
         self.rejected.total_count
