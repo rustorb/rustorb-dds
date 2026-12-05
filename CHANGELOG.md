@@ -10,6 +10,14 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Fixed
 
+- The reliable throughput of 1 MiB samples fell by a fifth after the
+  buffers of large samples were reused (#148) (#150): the writer made and
+  freed a buffer for each message of a sample's DATA_FRAGs, and glibc
+  gave the top of the heap back to the system and took it again, about
+  225 page faults for each sample. The buffers of the messages sent now
+  go to a pool of their own (`rustorb_rtps::pool::messages`) and are
+  written into again. Reliable 1 MiB on Linux (i7-8700K): 13.5 → 34.8
+  Gbit/s (17.2 before #148); round trips unchanged.
 - With DDS Security protecting the data, samples sent as DATA_FRAG
   (about 64 KiB or larger) were lost both ways between rustorb-dds and
   Cyclone DDS or Fast DDS (#140). Cyclone DDS 0.10 and Fast DDS 2.11
