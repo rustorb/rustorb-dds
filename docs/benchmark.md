@@ -10,6 +10,7 @@ rustorb-dds の往復レイテンシとスループットを、同じ機械の�
 - レイテンシ: ping が書き、pong が受けて書き返すまでの往復時間。32 B〜1 MiB（2 倍刻み）。各大きさで 1 秒の warm-up のあと 5 秒。reliable は KEEP_LAST 1。
 - スループット: pub が全力で書き、sub が 5 秒で受けた payload。reliable は writer が KEEP_ALL で未確認応答 100 標本まで（溢れると write が待つ）、best-effort は待たない。sub は 256 標本ずつ take し（Fast DDS 版は 1 標本ずつ）、best-effort の sub は take していない標本を 1000 まで保つ（入らない分は失われる）。
 - 転送: `udp`（rustorb-dds と Fast DDS は共有メモリを切る。Cyclone DDS の既定）、`shm`（rustorb-dds の共有メモリ、Fast DDS の既定の組み込み転送、Cyclone DDS の iceoryx）、`loan`（rustorb-dds の貸し出し: payload に触れない zero-copy）。実装をまたぐ組は `udp` だけ。
+- `rustorb-dds-perf` は起動時に `rustorb_dds::keep_freed_memory()` を呼び、glibc が解放したメモリをすぐ OS に返さないようにする（#152）。呼ばないと、256 KiB の標本をまとめて take して捨てるたびに glibc がヒープの上端を縮めて伸ばし、sub が標本の全ページでページフォールトする。Linux 実機の reliable 256 KiB で約 17 Gbit/s（呼ぶと約 34）。`--default-malloc` で呼ばずに測れる。Cyclone DDS 版と Fast DDS 版は何も設定しない。
 - 2 つのプロセスを CPU の半分ずつに固定した。各組を 3 回測り、中央値を載せる。CPU 時間と最大 RSS は両方のプロセスの `wait4` から取った。**この段の最大 RSS は正しくない。** `wait4` の ru_maxrss は Python から fork した時点の Python の RSS（約 13 MiB）を引き継ぐので、それより小さいプロセスは約 13 MiB と出ている。いまの `bench/run.py` は動いている間に /proc の VmHWM を読む（#106 で直した）。大きな値（best-effort の受け手の GB など）はそのまま正しい。
 
 再現:
