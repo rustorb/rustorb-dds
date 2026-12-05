@@ -8,6 +8,18 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ## [Unreleased]
 
+### Added
+
+- `rustorb_dds::keep_freed_memory()` (#152): with glibc, sets
+  `M_MMAP_THRESHOLD` to 4 MiB and `M_TRIM_THRESHOLD` to 256 MiB, so that
+  the process keeps the memory it frees. A reader taking batches of large
+  samples and dropping them otherwise has glibc trim the top of the heap
+  and fault on every page of the next batch, and falls further behind:
+  reliable 256 KiB on Linux (i7-8700K) came at about 17 Gbit/s, about 34
+  with it. It changes the whole process, so the library never calls it
+  by itself; elsewhere it does nothing. `rustorb-dds-perf` calls it
+  unless given `--default-malloc`.
+
 ### Fixed
 
 - The reliable throughput of 1 MiB samples fell by a fifth after the

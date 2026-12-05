@@ -135,6 +135,50 @@ pub fn put(buf: Vec<u8>) {
     SHARED.put(buf)
 }
 
+/// The mmap threshold [`keep_freed_memory`] sets, in octets.
+pub const MMAP_THRESHOLD: usize = 4 * 1024 * 1024;
+
+/// The trim threshold [`keep_freed_memory`] sets, in octets.
+pub const TRIM_THRESHOLD: usize = 256 * 1024 * 1024;
+
+/// Has the C library's allocator keep the memory a process frees,
+/// rather than give it back to the system at once (#152).
+///
+/// The pools keep a few buffers of the library's own, but the samples a
+/// reader takes are new values of the application: taking a batch of
+/// large samples (256 KiB each, say) and dropping them frees many
+/// megabytes at once. glibc then trims the top of its heap and maps the
+/// pages again for the next batch, which costs a page fault for each 4
+/// KiB of every sample. A reader that falls behind takes larger batches,
+/// faults more and falls further behind: 256 KiB samples came at about 17
+/// Gbit/s instead of about 34 on one Linux machine.
+///
+/// With glibc this sets `M_MMAP_THRESHOLD` to [`MMAP_THRESHOLD`] and
+/// `M_TRIM_THRESHOLD` to [`TRIM_THRESHOLD`] (both together: either alone
+/// leaves glibc's dynamic thresholds to undo it), as
+/// `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=4194304:glibc.malloc.trim_threshold=268435456`
+/// would. The process then keeps up to 256 MiB that it freed, and blocks
+/// below 4 MiB come from the heap. It affects the whole process, so the
+/// library never calls it by itself: call it once, early, in an
+/// application that takes large samples quickly. Elsewhere (other C
+/// libraries, other systems) it does nothing. Returns whether it set
+/// both.
+pub fn keep_freed_memory() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallopt takes plain integers and may be called at any
+        // time; glibc serializes it with the arenas' locks.
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, MMAP_THRESHOLD as libc::c_int) == 1
+                && libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD as libc::c_int) == 1
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +234,13 @@ mod tests {
         let none = Pool::new(0, usize::MAX);
         none.put(Vec::with_capacity(MIN));
         assert_eq!(none.kept(), (0, 0));
+    }
+
+    #[test]
+    fn keep_freed_memory_works_with_glibc() {
+        assert_eq!(
+            keep_freed_memory(),
+            cfg!(all(target_os = "linux", target_env = "gnu"))
+        );
     }
 }
