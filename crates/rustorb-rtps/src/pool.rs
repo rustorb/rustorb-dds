@@ -11,13 +11,9 @@
 //! 1 MiB, which made it 2 to 3 times slower.
 //!
 //! An `Octets` whose buffer is at least [`MIN`] octets puts the buffer in
-//! its [`Pool`] when it goes, and [`Pool::take`] hands it out again. The
-//! [`shared`] pool keeps a few, for the samples a reader puts together.
-//! A writer has a pool of its own, as large as its history: a KEEP_ALL
-//! history frees many samples at once when they are acknowledged, and
-//! if most of them are freed, the heap shrinks and grows again for each
-//! sample written (about 225 page faults per 1 MiB sample, a fifth less
-//! throughput, #150).
+//! the [`shared`] pool when it goes, and [`take`] hands it out again.
+//! The buffers of the messages a writer sends go through the [`messages`]
+//! pool in the same way (#150).
 //!
 //! [`Octets`]: crate::Octets
 
@@ -76,18 +72,16 @@ impl Pool {
         self
     }
 
-    /// An empty vector with room for at least `capacity` octets: a kept
-    /// buffer when one fits (with at most twice the room), else a new one.
+    /// An empty vector with room for at least `capacity` octets: the
+    /// buffer kept last that fits (with at most twice the room), still in
+    /// the caches, else a new one.
     pub fn take(&self, capacity: usize) -> Vec<u8> {
         if capacity >= self.min {
             let mut pool = self.bufs.lock().unwrap_or_else(|e| e.into_inner());
             let (bufs, bytes) = &mut *pool;
             let best = bufs
                 .iter()
-                .enumerate()
-                .filter(|(_, b)| (capacity..=capacity.saturating_mul(2)).contains(&b.capacity()))
-                .min_by_key(|(_, b)| b.capacity())
-                .map(|(i, _)| i);
+                .rposition(|b| (capacity..=capacity.saturating_mul(2)).contains(&b.capacity()));
             if let Some(i) = best {
                 let mut b = bufs.remove(i);
                 *bytes -= b.capacity();
@@ -143,21 +137,22 @@ pub fn put(buf: Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]
     fn a_large_buffer_comes_back() {
-        let pool = Arc::new(Pool::new(4, usize::MAX));
-        let size = 3 * MIN + 12_345;
+        // The shared pool, with a size no other test asks for.
+        let pool = shared();
+        let size = 5 * 1024 * 1024 + 12_345;
         let mut v = pool.take(size);
         v.extend_from_slice(&[7; 10]);
         let at = v.as_ptr();
-        let o = crate::Octets::in_pool(v, pool.clone());
+        let o = crate::Octets::from(v);
         let s = o.slice(2..4);
         drop(o);
-        assert_eq!(pool.kept().0, 0, "still shared by the slice");
+        let other = pool.take(size);
+        assert_ne!(other.as_ptr(), at, "still shared by the slice");
+        drop(other);
         drop(s);
         let again = pool.take(size);
         assert_eq!(again.as_ptr(), at);

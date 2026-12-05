@@ -10,20 +10,15 @@ use std::fmt;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
-use crate::pool::{self, Pool};
+use crate::pool;
 
-/// The buffer of [`Octets`]: a large one goes back to its pool when the
-/// last `Octets` sharing it goes, the [`pool::shared`] one unless it was
-/// made [`Octets::in_pool`].
-struct Buffer(Vec<u8>, Option<Arc<Pool>>);
+/// The buffer of [`Octets`]: a large one goes back to the [`pool`] when
+/// the last `Octets` sharing it goes.
+struct Buffer(Vec<u8>);
 
 impl Drop for Buffer {
     fn drop(&mut self) {
-        let v = std::mem::take(&mut self.0);
-        match &self.1 {
-            Some(p) => p.put(v),
-            None => pool::put(v),
-        }
+        pool::put(std::mem::take(&mut self.0));
     }
 }
 
@@ -72,17 +67,6 @@ impl Octets {
         Some(self.slice(from..from + sub.len()))
     }
 
-    /// `v`, whose buffer goes back to `pool` when the last `Octets`
-    /// sharing it goes: a writer's samples, to its own pool (#150).
-    pub fn in_pool(v: Vec<u8>, pool: Arc<Pool>) -> Octets {
-        let end = v.len();
-        Octets {
-            buf: Arc::new(Buffer(v, Some(pool))),
-            start: 0,
-            end,
-        }
-    }
-
     /// The octets as a vector of their own: without a copy when nothing
     /// else shares them and they are the whole buffer.
     pub fn into_vec(self) -> Vec<u8> {
@@ -120,7 +104,7 @@ impl From<Vec<u8>> for Octets {
     fn from(v: Vec<u8>) -> Self {
         let end = v.len();
         Octets {
-            buf: Arc::new(Buffer(v, None)),
+            buf: Arc::new(Buffer(v)),
             start: 0,
             end,
         }
