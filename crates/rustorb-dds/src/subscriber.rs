@@ -13,7 +13,7 @@ use crate::instance::Payload;
 use crate::instance::{InstanceHandle, SampleInfo, Selected, StateFilter};
 use crate::listener::{DataReaderListener, SubscriberEntity, SubscriberListener};
 use crate::loan::{PlainType, ReadLoan};
-use crate::participant::{ReaderEvent, ReaderListener, ReaderState, Shared};
+use crate::participant::{ReaderEvent, ReaderListener, ReaderState, Shared, release_held};
 use crate::qos::{DataReaderQos, SubscriberQos, TypeConsistency, duration_to_rtps};
 use crate::status::{
     DeadlineMissedStatus, IncompatibleQosStatus, LivelinessChangedStatus, MatchedStatus,
@@ -269,14 +269,26 @@ impl<T> DataReader<T> {
         take: bool,
         max: usize,
     ) -> Vec<Selected> {
-        let mut g = self.shared.lock_any();
-        match g.readers.get_mut(&self.guid) {
-            Some(r) => {
-                r.changes = r.changes & !StatusMask::DATA_AVAILABLE;
-                r.samples.select_max(filter, instance, take, max)
-            }
-            None => Vec::new(),
+        let (selected, acks) = {
+            let mut g = self.shared.lock_any();
+            let selected = match g.readers.get_mut(&self.guid) {
+                Some(r) => {
+                    r.changes = r.changes & !StatusMask::DATA_AVAILABLE;
+                    r.samples.select_max(filter, instance, take, max)
+                }
+                None => return Vec::new(),
+            };
+            let acks = if take && !selected.is_empty() {
+                release_held(&mut g, &self.guid)
+            } else {
+                Vec::new()
+            };
+            (selected, acks)
+        };
+        if !acks.is_empty() {
+            self.shared.send_all(acks);
         }
+        selected
     }
 
     /// Removes and returns the samples received, still serialized.
@@ -352,17 +364,26 @@ impl<T> DataReader<T> {
         take: bool,
         max: usize,
     ) -> Vec<Sample<T>> {
-        let raw = {
+        let (raw, acks) = {
             let mut g = self.shared.lock_any();
             let Some(r) = g.readers.get_mut(&self.guid) else {
                 return Vec::new();
             };
             r.changes = r.changes & !StatusMask::DATA_AVAILABLE;
-            match r.samples.next_instance(previous, filter) {
+            let raw = match r.samples.next_instance(previous, filter) {
                 Some(h) => r.samples.select_max(filter, Some(h), take, max),
                 None => Vec::new(),
-            }
+            };
+            let acks = if take && !raw.is_empty() {
+                release_held(&mut g, &self.guid)
+            } else {
+                Vec::new()
+            };
+            (raw, acks)
         };
+        if !acks.is_empty() {
+            self.shared.send_all(acks);
+        }
         raw.into_iter()
             .filter_map(|r| decode(&*self.samples, r))
             .collect()

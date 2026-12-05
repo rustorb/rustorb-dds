@@ -266,8 +266,15 @@ pub struct WriterConfig {
     pub heartbeat_period: Duration,
     /// How long to wait after an ACKNACK before sending what it asks for.
     pub nack_response_delay: Duration,
-    /// The largest message to build, in octets. A change too large for
-    /// it still goes alone in a message, unless it has to be fragmented.
+    /// The largest message to build, in octets (default 48 KiB). A
+    /// change too large for it still goes alone in a message, unless it
+    /// has to be fragmented.
+    ///
+    /// Each datagram has a cost of its own on the way through the
+    /// system, whatever its size: a 256 KiB sample makes its round trip
+    /// in about half the time in 48 KiB messages as in 16 KiB ones on
+    /// Linux (#112). A change of up to 64 KiB already goes in one
+    /// datagram as DATA.
     pub max_message_size: usize,
     /// When and how to send a change as DATA_FRAG.
     pub fragmentation: Fragmentation,
@@ -300,7 +307,7 @@ impl Default for WriterConfig {
         WriterConfig {
             heartbeat_period: Duration::from_secs(1),
             nack_response_delay: Duration::ZERO,
-            max_message_size: 16 * 1024,
+            max_message_size: 48 * 1024,
             fragmentation: Fragmentation::default(),
             acknowledgment_batch: 1,
             acknowledgment_delay: Duration::ZERO,
@@ -1070,10 +1077,14 @@ struct WriterProxy {
 }
 
 impl WriterProxy {
-    /// Takes, in order, what can be delivered.
-    fn drain(&mut self, out: &mut Vec<Change>) {
-        while let Some((&k, _)) = self.pending.first_key_value() {
+    /// Takes, in order, what can be delivered: at most `room` changes
+    /// when it is given, the next ones waiting in `pending`.
+    fn drain(&mut self, out: &mut Vec<Change>, room: &mut Option<usize>) {
+        while let Some((&k, e)) = self.pending.first_key_value() {
             if k > self.next_expected {
+                break;
+            }
+            if k == self.next_expected && matches!(e, Pending::Change(_)) && *room == Some(0) {
                 break;
             }
             let (_, e) = self.pending.pop_first().expect("looked at above");
@@ -1082,6 +1093,9 @@ impl WriterProxy {
                     if k == self.next_expected {
                         out.push(c);
                         self.next_expected.0 += 1;
+                        if let Some(n) = room {
+                            *n -= 1;
+                        }
                     }
                 }
                 Pending::Irrelevant(end) => {
@@ -1127,6 +1141,15 @@ impl WriterProxy {
                     Pending::Irrelevant(end) => sn <= end,
                 })
         });
+    }
+
+    /// Whether the next change to deliver is in, held back for want of
+    /// room.
+    fn holds(&self) -> bool {
+        matches!(
+            self.pending.first_key_value(),
+            Some((k, Pending::Change(_))) if *k == self.next_expected
+        )
     }
 
     /// Whether some change the writer has is only partly in, so that
@@ -1211,6 +1234,9 @@ pub struct ReliableReader {
     writers: FastMap<Guid, WriterProxy>,
     acknack_count: i32,
     nackfrag_count: i32,
+    /// How many more changes may be delivered, when that is limited
+    /// ([`Self::set_room`]).
+    room: Option<usize>,
 }
 
 impl ReliableReader {
@@ -1223,7 +1249,46 @@ impl ReliableReader {
             writers: FastMap::default(),
             acknack_count: 0,
             nackfrag_count: 0,
+            room: None,
         }
+    }
+
+    /// Limits how many more changes are delivered (`None`: no limit), as
+    /// the room left in the history they go to: a reliable KEEP_ALL
+    /// reader at its `max_samples` (DDS 1.4, 2.2.3.19). A change beyond
+    /// that is kept, not delivered and not acknowledged, until
+    /// [`Self::release`]: the writer keeps it too, and a writer that
+    /// waits for acknowledgments waits (#112). Each change delivered
+    /// takes one from the room.
+    pub fn set_room(&mut self, room: Option<usize>) {
+        self.room = room;
+    }
+
+    /// Whether some change is held back for want of room.
+    pub fn holds(&self) -> bool {
+        self.writers.values().any(WriterProxy::holds)
+    }
+
+    /// Delivers the changes held back, as many as the room
+    /// ([`Self::set_room`]) now takes, and acknowledges them at the next
+    /// [`Self::poll`] (from `now`), so that their writers go on.
+    pub fn release(&mut self, now: Instant) -> Vec<Change> {
+        let mut out = Vec::new();
+        let mut guids: Vec<Guid> = self.writers.keys().copied().collect();
+        guids.sort();
+        for g in guids {
+            let p = self.writers.get_mut(&g).expect("listed above");
+            if !p.holds() {
+                continue;
+            }
+            let before = out.len();
+            p.drain(&mut out, &mut self.room);
+            if out.len() > before {
+                p.tidy();
+                p.ack_at = Some(now);
+            }
+        }
+        out
     }
 
     /// The reader's GUID.
@@ -1348,7 +1413,7 @@ impl ReliableReader {
         p.heartbeat_frags.remove(&sn);
         p.pending.insert(sn, Pending::Change(c));
         p.available_max = p.available_max.max(sn);
-        p.drain(&mut out);
+        p.drain(&mut out, &mut self.room);
         p.tidy();
         out
     }
@@ -1365,7 +1430,7 @@ impl ReliableReader {
         for sn in g.gap_list.iter() {
             p.mark_irrelevant(sn, sn);
         }
-        p.drain(&mut out);
+        p.drain(&mut out, &mut self.room);
         p.tidy();
         out
     }
@@ -1386,7 +1451,7 @@ impl ReliableReader {
         p.flowed = std::mem::take(&mut p.flowing);
         p.mark_irrelevant(p.next_expected, SequenceNumber(h.first_sn.0 - 1));
         p.available_max = p.available_max.max(h.last_sn);
-        p.drain(&mut out);
+        p.drain(&mut out, &mut self.room);
         p.tidy();
         let liveliness_only = h.liveliness_flag && h.final_flag;
         let wanted = !h.final_flag || !p.missing().is_empty() || p.wants_fragments();
@@ -1859,6 +1924,58 @@ mod tests {
         // Everything acknowledged: no periodic HEARTBEAT.
         assert!(w.poll(t + Duration::from_secs(5)).is_empty());
         assert_eq!(w.next_deadline(), None);
+    }
+
+    #[test]
+    fn changes_beyond_the_room_are_held_and_not_acknowledged() {
+        let t = Instant::now();
+        let mut w = ReliableWriter::new(wguid(), VendorId::UNKNOWN, WriterConfig::default());
+        let mut r = ReliableReader::new(rguid(2), VendorId::UNKNOWN, ReaderConfig::default());
+        r.add_writer(wguid(), loc(1), vec![], t);
+        w.add_reader(rguid(2), loc(2), vec![]);
+        for i in 1..=4 {
+            w.add_change(None, payload(i));
+        }
+        // Room for two: 3 and 4 are kept back, neither acknowledged nor
+        // asked for again.
+        r.set_room(Some(2));
+        let out = w.poll(t);
+        let got = deliver(&mut r, &out, &[], t);
+        let sns: Vec<i64> = got.iter().map(|c| c.sequence_number.0).collect();
+        assert_eq!(sns, [1, 2]);
+        assert!(r.holds());
+        let acks = r.poll(t);
+        let Submessage::AckNack(a) = &subs(&acks)[0] else {
+            panic!()
+        };
+        assert_eq!(a.reader_sn_state.base(), SequenceNumber(3));
+        assert_eq!(a.reader_sn_state.iter().count(), 0);
+        acknacks(&mut w, &acks, t);
+        assert!(w.is_acked_by_all(SequenceNumber(2)));
+        assert!(!w.is_acked_by_all(SequenceNumber(3)));
+        // Nothing to repair.
+        assert!(
+            subs(&w.poll(t))
+                .iter()
+                .all(|s| !matches!(s, Submessage::Data(_)))
+        );
+
+        // Room for one more, then for all.
+        r.set_room(Some(1));
+        let sns: Vec<i64> = r.release(t).iter().map(|c| c.sequence_number.0).collect();
+        assert_eq!(sns, [3]);
+        r.set_room(None);
+        let sns: Vec<i64> = r.release(t).iter().map(|c| c.sequence_number.0).collect();
+        assert_eq!(sns, [4]);
+        assert!(!r.holds());
+        assert!(r.release(t).is_empty());
+        let acks = r.poll(t);
+        let Submessage::AckNack(a) = &subs(&acks)[0] else {
+            panic!()
+        };
+        assert_eq!(a.reader_sn_state.base(), SequenceNumber(5));
+        acknacks(&mut w, &acks, t);
+        assert!(w.is_acked_by_all(SequenceNumber(4)));
     }
 
     #[test]

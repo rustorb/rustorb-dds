@@ -289,8 +289,8 @@ impl<T: Send + Sync> DataReaderListener<T> for Taker<T> {
 /// bench/cyclonedds/perf.c).
 const MAX_TAKE: usize = 256;
 
-/// The samples a best-effort sub keeps not yet taken (`max_samples`
-/// of its KEEP_ALL history), as in the other tools.
+/// The samples a sub keeps not yet taken (`max_samples` of its
+/// KEEP_ALL history), as in the other tools.
 const READER_MAX_SAMPLES: usize = 1000;
 
 struct Endpoints<W, R> {
@@ -558,8 +558,9 @@ fn endpoints(
             History::KeepLast(depth)
         },
         // A best-effort sub slower than its pub drops what does not fit,
-        // as a lost datagram, instead of keeping all (#110).
-        resource_limits: if throughput && !o.reliable {
+        // as a lost datagram, instead of keeping all (#110); a reliable
+        // one holds it back unacknowledged, and the pub waits (#112).
+        resource_limits: if throughput {
             ResourceLimits {
                 max_samples: Some(READER_MAX_SAMPLES),
                 ..ResourceLimits::default()

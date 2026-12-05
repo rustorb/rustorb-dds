@@ -59,7 +59,7 @@ DCPS の API は Rust の `rustorb-dds` にあり、C ABI（[c-abi.md](c-abi.md)
 | PARTITION | ✅ | publisher・subscriber |
 | RELIABILITY | ✅ | BEST_EFFORT、RELIABLE と `max_blocking_time` |
 | HISTORY | ✅ | KEEP_LAST、KEEP_ALL |
-| RESOURCE_LIMITS | ✅ | |
+| RESOURCE_LIMITS | ✅ | A reliable KEEP_ALL reader at `max_samples` holds back what does not fit, unacknowledged, until samples are taken; its writers wait (#112) |
 | DURABILITY | ✅ | VOLATILE、TRANSIENT_LOCAL、TRANSIENT、PERSISTENT（#71）。TRANSIENT・PERSISTENT は writer の参加者が持つ。独立した durability service はない（[durability.md](durability.md)） |
 | DURABILITY_SERVICE | ✅ | |
 | DEADLINE | ✅ | |
