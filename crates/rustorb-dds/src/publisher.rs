@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustorb_rtps::pool::Pool;
 use rustorb_rtps::sedp::EndpointData;
-use rustorb_rtps::{Guid, SampleIdentity, Time, entity_kind};
+use rustorb_rtps::{Guid, Octets, SampleIdentity, Time, entity_kind};
 use rustorb_typesupport::{ByteOrder, Encoding};
 
 use crate::condition::StatusCondition;
@@ -137,6 +138,7 @@ impl Publisher {
             entity_kind::USER_WRITER_NO_KEY
         };
         let encoding = encoding_of(&qos)?;
+        let pool = Arc::new(writer_pool(&qos));
         let guid = self.shared.new_guid(kind)?;
         let type_name = topic.type_name();
         let mut data = EndpointData::writer(guid, topic.name(), type_name);
@@ -166,9 +168,22 @@ impl Publisher {
             encoding,
             owned: true,
             samples: topic.samples.clone(),
+            pool,
             loan: Arc::default(),
         })
     }
+}
+
+/// The pool of a writer with `qos`: as many large buffers as its history
+/// holds, and two more. A KEEP_ALL history frees its samples many at a
+/// time when they are acknowledged; kept here, they are written into
+/// again rather than freed and made anew (#150).
+fn writer_pool(qos: &DataWriterQos) -> Pool {
+    let held = match qos.history {
+        crate::qos::History::KeepLast(d) => d,
+        crate::qos::History::KeepAll => qos.resource_limits.max_samples.unwrap_or(64),
+    };
+    Pool::new(held.clamp(1, 1024) + 2, usize::MAX)
 }
 
 /// A DDS data writer (DDS 1.4, 2.2.2.4.2) of samples of type `T`: a
@@ -186,6 +201,9 @@ pub struct DataWriter<T> {
     /// handle given to a listener.
     owned: bool,
     samples: Arc<dyn SampleType<T>>,
+    /// The large buffers that samples written are serialized into, as
+    /// many as the history holds (#150).
+    pool: Arc<Pool>,
     /// What loaned samples showed of the type's layout.
     #[cfg_attr(not(feature = "shm"), allow(dead_code))]
     loan: Arc<LoanCheck>,
@@ -256,14 +274,15 @@ impl<T> DataWriter<T> {
         params: &WriteParams,
         map: impl FnOnce(Vec<u8>) -> Vec<u8>,
     ) -> Result<SampleIdentity> {
+        let buf = self.pool.take(self.samples.size_hint());
         let payload = self
             .samples
-            .to_payload(sample, self.encoding, ByteOrder::NATIVE)?;
+            .to_payload_in(sample, self.encoding, ByteOrder::NATIVE, buf)?;
         let payload = map(payload);
         #[cfg(feature = "shm")]
         let payload = self.share(payload)?;
         #[cfg(not(feature = "shm"))]
-        let payload = payload.into();
+        let payload = self.pooled(payload);
         let sequence_number = self.shared.write(
             self.guid,
             self.samples.instance_of(sample)?,
@@ -276,6 +295,11 @@ impl<T> DataWriter<T> {
         })
     }
 
+    /// `payload`, whose buffer goes back to the writer's pool.
+    fn pooled(&self, payload: Vec<u8>) -> crate::instance::Payload {
+        crate::instance::Payload::Owned(Octets::in_pool(payload, self.pool.clone()))
+    }
+
     /// A payload of at least [`SHARE_MIN`] octets in a slot of the
     /// writer's pool, when the writer sends by reference (see
     /// [`DataWriter::loan_sample`]): its readers of this host read it
@@ -284,7 +308,7 @@ impl<T> DataWriter<T> {
     #[cfg(feature = "shm")]
     fn share(&self, payload: Vec<u8>) -> Result<crate::instance::Payload> {
         if payload.len() < SHARE_MIN || !self.shared.sends_by_reference(&self.guid) {
-            return Ok(payload.into());
+            return Ok(self.pooled(payload));
         }
         // Room to grow, so that samples a little larger than the last
         // do not each make a new pool.
@@ -294,11 +318,11 @@ impl<T> DataWriter<T> {
             .writer_pool(&self.guid, payload.len(), size)?
             .and_then(|p| p.acquire());
         let Some(mut slot) = slot else {
-            return Ok(payload.into());
+            return Ok(self.pooled(payload));
         };
         slot.bytes_mut()[..payload.len()].copy_from_slice(&payload);
         let len = payload.len();
-        rustorb_rtps::pool::put(payload);
+        self.pool.put(payload);
         Ok(crate::instance::Payload::Loaned(slot.publish(len)))
     }
 
@@ -609,6 +633,7 @@ fn writer_listener<T: 'static>(
             encoding,
             owned: false,
             samples: samples.clone(),
+            pool: Arc::new(Pool::new(0, 0)),
             loan: Arc::default(),
         };
         match event {

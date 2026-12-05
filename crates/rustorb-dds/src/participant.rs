@@ -1579,6 +1579,7 @@ impl Shared {
     pub(crate) fn send_all(&self, out: Vec<Outgoing>) {
         for o in out {
             let _ = self.send(&o.bytes, &o.locators);
+            rustorb_rtps::pool::messages().put(o.bytes);
         }
         self.flush();
     }
@@ -2393,12 +2394,14 @@ impl Shared {
         // The write fails only when nothing could be sent at all.
         let mut last_err = None;
         let mut sent = false;
-        for o in &out {
+        for o in out {
             let (ok, err) = self.send(&o.bytes, &o.locators);
             sent |= ok;
             if err.is_some() {
                 last_err = err;
             }
+            // For the next messages written (#150).
+            rustorb_rtps::pool::messages().put(o.bytes);
         }
         match last_err {
             Some(e) if !sent => Err(e.into()),
@@ -3906,6 +3909,7 @@ fn step(shared: &Shared, datagrams: Vec<Datagram>, discovery: bool) {
         // Discovery and reliable traffic are repeated, so a datagram
         // that cannot be sent now is sent again later.
         let _ = shared.send(&bytes, &to);
+        rustorb_rtps::pool::messages().put(bytes);
     }
 }
 

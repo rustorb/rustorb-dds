@@ -56,7 +56,24 @@ pub(crate) trait SampleType<T>: Send + Sync {
     fn keyed(&self) -> bool;
 
     /// The RTPS SerializedPayload of `v`.
-    fn to_payload(&self, v: &T, encoding: Encoding, order: ByteOrder) -> Result<Vec<u8>>;
+    fn to_payload(&self, v: &T, encoding: Encoding, order: ByteOrder) -> Result<Vec<u8>> {
+        self.to_payload_in(v, encoding, order, Vec::new())
+    }
+
+    /// Like [`Self::to_payload`], written into `buf` (emptied first) when
+    /// the type can be.
+    fn to_payload_in(
+        &self,
+        v: &T,
+        encoding: Encoding,
+        order: ByteOrder,
+        buf: Vec<u8>,
+    ) -> Result<Vec<u8>>;
+
+    /// About how long the next payload is: that of the last one.
+    fn size_hint(&self) -> usize {
+        0
+    }
 
     /// A sample read from a payload, when it can be read.
     fn decode(&self, payload: &[u8]) -> Option<T>;
@@ -140,13 +157,18 @@ impl<T: TopicType + 'static> SampleType<T> for Typed<T> {
         T::KEYED
     }
 
-    fn to_payload(&self, v: &T, encoding: Encoding, order: ByteOrder) -> Result<Vec<u8>> {
+    fn to_payload_in(
+        &self,
+        v: &T,
+        encoding: Encoding,
+        order: ByteOrder,
+        mut buf: Vec<u8>,
+    ) -> Result<Vec<u8>> {
         // TopicType::to_payload, with the buffer sized beforehand.
         let format = XcdrFormat::new(encoding, T::EXTENSIBILITY)
             .ok_or(rustorb_typesupport::Error::NotXcdr)?;
-        // A large buffer is one the pool kept: one freed and made again
-        // for each sample costs page faults (#112).
-        let buf = rustorb_rtps::pool::take(self.last_len.load(Ordering::Relaxed));
+        buf.clear();
+        buf.reserve(self.last_len.load(Ordering::Relaxed));
         let mut enc = Encoder::with_buffer(buf, order, format.encoding());
         enc.write_octets(&EncapsulationId { format, order }.to_bytes());
         enc.write_octets(&[0, 0]);
@@ -155,6 +177,10 @@ impl<T: TopicType + 'static> SampleType<T> for Typed<T> {
         let p = enc.finish_xcdr_payload();
         self.last_len.store(p.len(), Ordering::Relaxed);
         Ok(p)
+    }
+
+    fn size_hint(&self) -> usize {
+        self.last_len.load(Ordering::Relaxed)
     }
 
     fn decode(&self, payload: &[u8]) -> Option<T> {
@@ -224,7 +250,13 @@ impl SampleType<DynamicData> for Dynamic {
         self.keyed
     }
 
-    fn to_payload(&self, v: &DynamicData, encoding: Encoding, order: ByteOrder) -> Result<Vec<u8>> {
+    fn to_payload_in(
+        &self,
+        v: &DynamicData,
+        encoding: Encoding,
+        order: ByteOrder,
+        _buf: Vec<u8>,
+    ) -> Result<Vec<u8>> {
         if v.get_type() != self.ty {
             return Err(rustorb_xtypes::Error::BadParameter(
                 "a sample of another type than the topic's".into(),

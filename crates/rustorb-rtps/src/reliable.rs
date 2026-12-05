@@ -209,7 +209,9 @@ impl Batcher {
             // Made at its full size at once: grown by doubling, a large
             // message was copied a few times into freshly mapped pages,
             // which made the writer of a 256 KiB sample half as fast (#141).
-            let mut bytes = Vec::with_capacity(size + 64);
+            // A buffer of a message sent before, when there is one
+            // ([`crate::pool::messages`], #150).
+            let mut bytes = crate::pool::messages().take(size + 64);
             m.encode_into(&mut bytes, Endianness::NATIVE)
                 .expect("messages built here are encodable");
             out.push(Outgoing {
