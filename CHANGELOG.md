@@ -10,6 +10,12 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- LIFESPAN (#155): `DataWriterQos::lifespan`. A sample is gone once the
+  lifespan has passed since its source timestamp: from the history of the
+  writer (not sent again, nor to a reader that comes later) and from the
+  readers that did not take it. Announced in SEDP (`PID_LIFESPAN`), and
+  taken from the announcements of other writers. Samples without data do
+  not expire. Not yet in the C ABI and the language bindings.
 - `DomainParticipant::create_raw_topic` and `RawSample` (#154): a topic of
   a type known at run time whose samples are passed already serialized
   (the encapsulation header and the value), for a layer that serializes

@@ -68,7 +68,7 @@ DCPS の API は Rust の `rustorb-dds` にあり、C ABI（[c-abi.md](c-abi.md)
 | READER_DATA_LIFECYCLE | ❌ | |
 | OWNERSHIP、OWNERSHIP_STRENGTH | ❌ | すべて SHARED として振る舞う |
 | DESTINATION_ORDER | ❌ | BY_RECEPTION_TIMESTAMP として振る舞う |
-| LIFESPAN | ❌ | |
+| LIFESPAN | ✅ | writer の履歴と reader の両方で、source timestamp + lifespan を過ぎた標本を捨てる（#155）。データのない標本（dispose、unregister）は対象外。PERSISTENT の writer のファイルからは消さない。C ABI と各言語のバインディングの QoS にはまだない |
 | LATENCY_BUDGET、TRANSPORT_PRIORITY | ❌ | |
 | TIME_BASED_FILTER | ❌ | |
 | PRESENTATION | ❌ | |
@@ -229,7 +229,7 @@ IDL の生成器は [rustorb-idl](https://github.com/rustorb/rustorb-idl) にあ
 
 上の表の ❌ のうち、使う人が気づきやすいもの：
 
-- DCPS：OWNERSHIP、DESTINATION_ORDER、LIFESPAN、TIME_BASED_FILTER、PRESENTATION と coherent access、READER_DATA_LIFECYCLE、作成後の QoS の変更、組み込みトピックの reader、`ignore_*`、QueryCondition、MultiTopic。
+- DCPS：OWNERSHIP、DESTINATION_ORDER、TIME_BASED_FILTER、PRESENTATION と coherent access、READER_DATA_LIFECYCLE、作成後の QoS の変更、組み込みトピックの reader、`ignore_*`、QueryCondition、MultiTopic。
 - RTPS：UDPv6、ユニキャストだけの discovery（初期ピア一覧）。
 - XTypes：XML・IDL の型の表現、XML データ表現、C++・Java の DynamicData。
 - Security：PKCS #11。PSK は他の実装と試していない。

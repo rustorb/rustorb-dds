@@ -5,6 +5,7 @@
 use rustorb_rtps::fasthash::FastMap;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::BitOr;
+use std::time::Instant;
 
 use rustorb_rtps::{Guid, SampleIdentity, SequenceNumber, Time};
 
@@ -261,6 +262,8 @@ pub(crate) struct Incoming {
     pub(crate) sequence_number: SequenceNumber,
     pub(crate) source_timestamp: Option<Time>,
     pub(crate) related_sample_identity: Option<SampleIdentity>,
+    /// When the sample expires (LIFESPAN of its writer), if it does.
+    pub(crate) expires: Option<Instant>,
     pub(crate) instance: InstanceHandle,
     pub(crate) change: Change,
 }
@@ -273,6 +276,8 @@ struct Stored {
     sequence_number: SequenceNumber,
     source_timestamp: Option<Time>,
     related_sample_identity: Option<SampleIdentity>,
+    /// When it expires (LIFESPAN), if it does.
+    expires: Option<Instant>,
     read: bool,
     disposed_generation_count: u32,
     no_writers_generation_count: u32,
@@ -281,6 +286,11 @@ struct Stored {
 }
 
 impl Stored {
+    /// Whether its lifespan has not passed at `now`.
+    fn live(&self, now: Instant) -> bool {
+        self.expires.is_none_or(|t| t > now)
+    }
+
     fn generation(&self) -> u32 {
         self.disposed_generation_count + self.no_writers_generation_count
     }
@@ -340,6 +350,8 @@ pub(crate) struct ReaderHistory {
     /// Whether the topic has a key: only then is the last value of an
     /// instance kept.
     keyed: bool,
+    /// Whether some sample kept may expire (LIFESPAN).
+    expiring: bool,
 }
 
 impl ReaderHistory {
@@ -360,6 +372,7 @@ impl ReaderHistory {
             last_sn: FastMap::default(),
             arrivals: 0,
             keyed: true,
+            expiring: false,
         }
     }
 
@@ -397,13 +410,14 @@ impl ReaderHistory {
     /// Whether some sample passes `filter` (the trigger of a
     /// ReadCondition, DDS 1.4, 2.2.4.5).
     pub(crate) fn has_matching(&self, filter: StateFilter) -> bool {
+        let now = Instant::now();
         self.instances.values().any(|i| {
             let view = if i.new {
                 ViewState::New
             } else {
                 ViewState::NotNew
             };
-            i.samples.iter().any(|s| {
+            i.samples.iter().filter(|s| s.live(now)).any(|s| {
                 let st = if s.read {
                     SampleState::Read
                 } else {
@@ -432,9 +446,27 @@ impl ReaderHistory {
 
     /// Whether some sample has not been read.
     pub(crate) fn has_unread(&self) -> bool {
+        let now = Instant::now();
         self.instances
             .values()
-            .any(|i| i.samples.iter().any(|s| !s.read))
+            .any(|i| i.samples.iter().any(|s| !s.read && s.live(now)))
+    }
+
+    /// Drops the samples whose lifespan has passed at `now` (DDS 1.4,
+    /// 2.2.3.16). Returns whether some were dropped.
+    pub(crate) fn expire(&mut self, now: Instant) -> bool {
+        if !self.expiring {
+            return false;
+        }
+        let (mut dropped, mut left) = (false, false);
+        for i in self.instances.values_mut() {
+            let before = i.samples.len();
+            i.samples.retain(|s| s.live(now));
+            dropped |= i.samples.len() != before;
+            left |= i.samples.iter().any(|s| s.expires.is_some());
+        }
+        self.expiring = left;
+        dropped
     }
 
     /// Takes a change in. Returns whether a sample was added.
@@ -452,6 +484,11 @@ impl ReaderHistory {
             self.lost.add(u32::try_from(n).unwrap_or(u32::MAX));
         }
         *last = c.sequence_number;
+        // A sample whose lifespan has passed already is not delivered
+        // (DDS 1.4, 2.2.3.16).
+        if matches!(c.change, Change::Write(_)) && c.expires.is_some_and(|t| t <= Instant::now()) {
+            return false;
+        }
         if matches!(c.change, Change::Write(_))
             && let Some(reason) = self.rejects(&c.instance)
         {
@@ -508,6 +545,8 @@ impl ReaderHistory {
             }
         }
         self.arrivals += 1;
+        let payload_present = payload.is_some();
+        self.expiring |= payload_present && c.expires.is_some();
         let inst = self.instances.get_mut(&c.instance).expect("added above");
         inst.samples.push_back(Stored {
             payload,
@@ -515,6 +554,7 @@ impl ReaderHistory {
             sequence_number: c.sequence_number,
             source_timestamp: c.source_timestamp,
             related_sample_identity: c.related_sample_identity,
+            expires: c.expires.filter(|_| payload_present),
             read: false,
             disposed_generation_count: inst.disposed_generation_count,
             no_writers_generation_count: inst.no_writers_generation_count,
@@ -602,6 +642,7 @@ impl ReaderHistory {
                 sequence_number: SequenceNumber(0),
                 source_timestamp: None,
                 related_sample_identity: None,
+                expires: None,
                 read: false,
                 disposed_generation_count: inst.disposed_generation_count,
                 no_writers_generation_count: inst.no_writers_generation_count,
@@ -685,6 +726,7 @@ impl ReaderHistory {
         take: bool,
         max: usize,
     ) -> Vec<Selected> {
+        self.expire(Instant::now());
         // Instances emptied by an earlier take are forgotten now, not at
         // that take, so that their key stays available until the next
         // read or take (for `get_key_value` on a sample without data).
@@ -828,6 +870,7 @@ mod tests {
 
     fn write(writer: Guid, sn: i64, inst: u8, v: u8) -> Incoming {
         Incoming {
+            expires: None,
             writer,
             sequence_number: SequenceNumber(sn),
             source_timestamp: None,
