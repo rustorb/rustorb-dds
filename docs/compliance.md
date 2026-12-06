@@ -138,6 +138,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 | 型の assignability（7.2.4）と TYPE_CONSISTENCY_ENFORCEMENT（7.6.3.4） | ✅ | |
 | TypeLookup service（7.6.3.3）：`getTypes`、`getTypeDependencies` | ✅ | OpenDDS は SCC identifier の getTypes に答えない（interop/README.md） |
 | Dynamic Language Binding（7.5.2）：DynamicType、DynamicTypeBuilder、DynamicData | 🟡 | Rust と Python。C ABI には型を組み立てる関数はあるが、C++ と Java には DynamicData がない |
+| 直列化済みの標本をそのまま読み書きする topic（`create_raw_topic`、`RawSample`） | ✅ | 規格外。自分で直列化する層（ROS 2 の rmw、#157）のため。型は照合とキーにだけ使う |
 | 受け取った相手の型で読み書きする（`discover_topic_type`） | 🟡 | Rust と Python |
 | Language Binding の Plain の型 | — | rustorb-idl が生成する |
 

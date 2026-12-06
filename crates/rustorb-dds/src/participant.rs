@@ -59,7 +59,7 @@ use crate::status::{
 };
 use crate::subscriber::Subscriber;
 use crate::topic::{ContentFilteredTopic, Topic};
-use crate::typed::{Dynamic, KeyOps, Typed};
+use crate::typed::{Dynamic, KeyOps, Raw, RawSample, Typed};
 #[cfg(feature = "security")]
 use rustorb_dds_security::access::ProtectionKind;
 #[cfg(feature = "security")]
@@ -3350,6 +3350,25 @@ impl DomainParticipant {
             name,
             self.shared.clone(),
             Arc::new(Dynamic::new(ty)),
+        ))
+    }
+
+    /// Creates a topic named `name` of a type known at run time, whose
+    /// samples are passed already serialized ([`RawSample`]: the
+    /// encapsulation header and the value). The type is registered as by
+    /// [`register_dynamic_type`](Self::register_dynamic_type), so that
+    /// endpoints match as those of
+    /// [`create_dynamic_topic`](Self::create_dynamic_topic) do; the
+    /// samples are not checked against it. A writer refuses a sample
+    /// whose header is of another data representation than its own; a
+    /// reader gives each payload as it came, in the representation and
+    /// byte order of its writer.
+    pub fn create_raw_topic(&self, name: &str, ty: &DynamicType) -> Result<Topic<RawSample>> {
+        self.register_dynamic_type(ty)?;
+        Ok(Topic::new(
+            name,
+            self.shared.clone(),
+            Arc::new(Raw::new(ty)),
         ))
     }
 

@@ -518,3 +518,98 @@ fn recursive_types_come_by_type_lookup() {
     });
     assert_eq!(got[0], sample);
 }
+
+/// A raw topic (#154): serialized samples written to a typed reader and
+/// read from a typed writer, a keyed type's instances found, and a
+/// sample of another representation refused.
+#[test]
+fn raw_samples_are_written_and_read() {
+    use rustorb_dds::{DescribeType, RawSample, TopicType};
+    use rustorb_typesupport::{ByteOrder, Encoding};
+    let (a, b) = (participant(61), participant(61));
+    let ty = DynamicType::from(<Shape as DescribeType>::describe_type());
+    let raw_topic = a.create_raw_topic("raw", &ty).unwrap();
+    assert_eq!(raw_topic.type_name(), "Keyed::Shape");
+    let raw_writer = a
+        .create_publisher()
+        .unwrap()
+        .create_datawriter(&raw_topic)
+        .unwrap();
+    let raw_reader = a
+        .create_subscriber()
+        .unwrap()
+        .create_datareader_with_qos(&raw_topic, reliable_reader())
+        .unwrap();
+    b.register_type::<Shape>().unwrap();
+    let topic = b.create_topic::<Shape>("raw").unwrap();
+    let writer = b
+        .create_publisher()
+        .unwrap()
+        .create_datawriter(&topic)
+        .unwrap();
+    let reader = b
+        .create_subscriber()
+        .unwrap()
+        .create_datareader_with_qos(&topic, reliable_reader())
+        .unwrap();
+    assert!(raw_writer.wait_for_subscriptions(2, WAIT));
+    assert!(writer.wait_for_subscriptions(2, WAIT));
+    let shape = |id| Shape {
+        id,
+        index: 10 + id,
+        message: format!("shape {id}"),
+    };
+    let payload = |id| {
+        shape(id)
+            .to_payload(Encoding::Xcdr1, ByteOrder::Little)
+            .unwrap()
+    };
+
+    // Raw to typed.
+    raw_writer.write(&RawSample(payload(1))).unwrap();
+    raw_writer.write(&RawSample(payload(2))).unwrap();
+    let mut got = Vec::new();
+    wait_until("the raw writer's samples", || {
+        got.extend(reader.take());
+        got.len() == 2
+    });
+    assert_eq!(got[0].data.as_ref().unwrap(), &shape(1));
+    assert_eq!(got[1].data.as_ref().unwrap(), &shape(2));
+    assert_ne!(got[0].info.instance_handle, got[1].info.instance_handle);
+
+    // Typed to raw, and the raw writer's own samples: the payloads as
+    // they were written.
+    writer.write(&shape(1)).unwrap();
+    let mut raw = Vec::new();
+    wait_until("the samples of the raw reader", || {
+        raw.extend(raw_reader.take());
+        raw.len() == 3
+    });
+    for s in &raw {
+        let data = s.data.as_ref().unwrap();
+        let v = Shape::from_payload(data.as_bytes()).unwrap();
+        assert_eq!(v, shape(v.id));
+    }
+    // The same instance from both writers.
+    let of = |id: u32| -> Vec<_> {
+        raw.iter()
+            .filter(|s| {
+                Shape::from_payload(s.data.as_ref().unwrap().as_bytes())
+                    .unwrap()
+                    .id
+                    == id
+            })
+            .map(|s| s.info.instance_handle)
+            .collect()
+    };
+    assert_eq!(of(1).len(), 2);
+    assert_eq!(of(1)[0], of(1)[1]);
+    assert_ne!(of(1)[0], of(2)[0]);
+
+    // Refused: no header, and XCDR2 on an XCDR1 writer.
+    assert!(raw_writer.write(&RawSample(vec![0, 1])).is_err());
+    let xcdr2 = shape(3)
+        .to_payload(Encoding::Xcdr2, ByteOrder::Little)
+        .unwrap();
+    assert!(raw_writer.write(&RawSample(xcdr2)).is_err());
+}

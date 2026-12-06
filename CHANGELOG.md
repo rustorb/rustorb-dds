@@ -10,6 +10,13 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- `DomainParticipant::create_raw_topic` and `RawSample` (#154): a topic of
+  a type known at run time whose samples are passed already serialized
+  (the encapsulation header and the value), for a layer that serializes
+  by itself, such as a ROS 2 rmw (#157). Its endpoints match as those of
+  `create_dynamic_topic` do. A writer refuses a sample whose header is of
+  another data representation than its own; a reader gives each payload
+  as it came.
 - `rustorb_dds::keep_freed_memory()` (#152): with glibc, sets
   `M_MMAP_THRESHOLD` to 4 MiB and `M_TRIM_THRESHOLD` to 256 MiB, so that
   the process keeps the memory it frees. A reader taking batches of large
