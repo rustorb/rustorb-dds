@@ -40,7 +40,7 @@ use rustorb_xtypes::typelookup::{
 };
 use rustorb_xtypes::types::{DescribeType, TypeObjects};
 
-use crate::condition::Waker;
+use crate::condition::{GuardCondition, Waker};
 use crate::error::{Error, Result};
 use crate::instance::{self, Incoming, InstanceHandle, ReaderHistory};
 use crate::listener::{
@@ -59,7 +59,7 @@ use crate::status::{
 };
 use crate::subscriber::Subscriber;
 use crate::topic::{ContentFilteredTopic, Topic};
-use crate::typed::{Dynamic, KeyOps, Typed};
+use crate::typed::{Dynamic, KeyOps, Raw, RawSample, Typed};
 #[cfg(feature = "security")]
 use rustorb_dds_security::access::ProtectionKind;
 #[cfg(feature = "security")]
@@ -357,6 +357,8 @@ pub(crate) struct ReaderState {
     pub(crate) incompatible: IncompatibleQosStatus,
     /// The liveliness of the matched writers.
     pub(crate) liveliness: FastMap<Guid, WriterLiveliness>,
+    /// The LIFESPAN of the matched writers that have one.
+    lifespans: FastMap<Guid, Duration>,
     /// LIVELINESS_CHANGED.
     pub(crate) liveliness_changed: LivelinessChangedStatus,
     /// DEADLINE: when each alive instance must next get a sample, and
@@ -424,6 +426,7 @@ impl ReaderState {
             reassembly: config.reassembly,
             incompatible: IncompatibleQosStatus::default(),
             liveliness: FastMap::default(),
+            lifespans: FastMap::default(),
             liveliness_changed: LivelinessChangedStatus::default(),
             deadlines: Deadlines::new(qos.deadline),
             samples: ReaderHistory::with_limits(qos.history, qos.resource_limits)
@@ -539,6 +542,14 @@ impl ReaderState {
         })
     }
 
+    /// Notes the LIFESPAN of a matched writer.
+    fn writer_lifespan(&mut self, writer: Guid, lifespan: Option<Duration>) {
+        match lifespan {
+            Some(d) => self.lifespans.insert(writer, d),
+            None => self.lifespans.remove(&writer),
+        };
+    }
+
     /// Starts tracking the liveliness of a newly matched writer: it is
     /// alive.
     fn writer_matched(
@@ -611,6 +622,7 @@ impl ReaderState {
         if self.deadlines.check(now, |h| samples.is_alive(h)) {
             changes |= StatusMask::REQUESTED_DEADLINE_MISSED;
         }
+        self.samples.expire(now);
         changes
     }
 
@@ -704,10 +716,28 @@ impl ReaderState {
             sequence_number: c.sequence_number,
             source_timestamp: c.timestamp,
             related_sample_identity,
+            expires: expiry(
+                self.lifespans.get(&c.writer).copied(),
+                c.timestamp,
+                Instant::now(),
+            ),
             instance,
             change,
         })
     }
+}
+
+/// When a sample written at `timestamp` by a writer with `lifespan`
+/// expires (DDS 1.4, 2.2.3.16: the source timestamp plus the lifespan),
+/// on the clock of `now`. Without a source timestamp, the lifespan counts
+/// from `now`. `None` without a lifespan.
+fn expiry(lifespan: Option<Duration>, timestamp: Option<Time>, now: Instant) -> Option<Instant> {
+    let lifespan = lifespan?;
+    let secs = |t: Time| f64::from(t.seconds) + f64::from(t.fraction) / 4_294_967_296.0;
+    let age = timestamp.map_or(0.0, |t| (secs(Time::now()) - secs(t)).max(0.0));
+    let left = (lifespan.as_secs_f64() - age).max(0.0);
+    now.checked_add(Duration::try_from_secs_f64(left).unwrap_or(Duration::MAX))
+        .or(Some(now + Duration::from_secs(u32::MAX.into())))
 }
 
 /// Clears the padding count of an encapsulation (DDS-XTypes 1.3,
@@ -808,6 +838,8 @@ pub(crate) struct WriterState {
     /// DEADLINE: when each registered instance must next be written, and
     /// OFFERED_DEADLINE_MISSED.
     pub(crate) deadlines: Deadlines,
+    /// LIFESPAN: when each sample in the history expires.
+    expiries: BTreeSet<(Instant, SequenceNumber)>,
     /// PUBLICATION_MATCHED.
     pub(crate) matched_status: MatchedStatus,
     /// The statuses changed since they were last read or given to the
@@ -914,6 +946,14 @@ impl WriterState {
         if self.cleanup_at.is_some_and(|t| now >= t) {
             self.cleanup_at = None;
             self.clean_up();
+        }
+        // LIFESPAN: the samples expired leave the history, so that they
+        // are not sent again, nor to a reader that comes later.
+        while let Some((t, sn)) = self.expiries.first().copied()
+            && t <= now
+        {
+            self.expiries.pop_first();
+            self.rtps.remove_change(sn);
         }
         changes
     }
@@ -1288,6 +1328,11 @@ impl WriterState {
             self.rtps.direct(sn, r);
         }
         self.change_instance.insert(sn, h);
+        if matches!(change, instance::Change::Write(_))
+            && let Some(t) = expiry(self.qos.lifespan, Some(timestamp), Instant::now())
+        {
+            self.expiries.insert((t, sn));
+        }
         #[cfg(feature = "shm")]
         if let Some(l) = lent {
             self.loans.push_back((sn, l));
@@ -1349,6 +1394,9 @@ pub(crate) struct Inner {
     /// [`Shared::flush`] to hand to their listeners, or else to mark as
     /// changed for their StatusConditions.
     pending: Vec<(Guid, StatusMask)>,
+    /// Set when what is known of the other participants' endpoints
+    /// changed: `Shared::flush` then triggers the discovery condition.
+    discovery_changed: Arc<AtomicBool>,
     /// The TypeObjects of the registered types, by type name.
     types: HashMap<String, TypeObjects>,
     /// The registered types, by type name, for content filters.
@@ -1552,6 +1600,11 @@ pub(crate) struct Shared {
     pub(crate) prefix: GuidPrefix,
     domain_id: u32,
     inner: Mutex<Inner>,
+    /// Set under the lock when the endpoints discovered changed.
+    discovery_changed: Arc<AtomicBool>,
+    /// The condition triggered then
+    /// ([`DomainParticipant::set_discovery_condition`]).
+    discovery: Mutex<Option<GuardCondition>>,
     /// Signalled when a reader gets data.
     pub(crate) data_arrived: Condvar,
     /// Signalled when a writer's readers acknowledge changes or go away.
@@ -1670,6 +1723,16 @@ impl Shared {
     /// participant's thread, or the one that wrote), without the lock: it
     /// may call any operation, but should be quick.
     pub(crate) fn flush(&self) {
+        if self.discovery_changed.swap(false, Ordering::Relaxed) {
+            let c = self
+                .discovery
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(c) = c {
+                c.set_trigger_value(true);
+            }
+        }
         let mut calls: Vec<ListenerCall> = Vec::new();
         let mut any = false;
         {
@@ -1939,6 +2002,7 @@ impl Shared {
             let rtps = ReliableWriter::new(guid, VENDOR_ID, inner.writer_config.clone());
             let liveliness_kind = qos.liveliness.kind;
             let deadline = qos.deadline;
+            let lifespan = qos.lifespan;
             let mut w = WriterState {
                 data: data.clone(),
                 qos,
@@ -1953,6 +2017,7 @@ impl Shared {
                 alive: true,
                 liveliness_lost: LivelinessLostStatus::default(),
                 deadlines: Deadlines::new(deadline),
+                expiries: BTreeSet::new(),
                 matched_status: MatchedStatus::default(),
                 changes: StatusMask::NONE,
                 enabled: StatusMask::ALL,
@@ -1994,6 +2059,7 @@ impl Shared {
                         if r.writer_matched(guid, liveliness_kind, lease, now) {
                             k |= StatusMask::LIVELINESS_CHANGED;
                         }
+                        r.writer_lifespan(guid, lifespan);
                         // What a PERSISTENT writer took up from its file.
                         if w.transient_local()
                             && r.data.durability >= DurabilityKind::TransientLocal
@@ -2083,6 +2149,7 @@ impl Shared {
                         if r.writer_matched(*wg, w.qos.liveliness.kind, w.local_lease(), now) {
                             changes |= StatusMask::LIVELINESS_CHANGED;
                         }
+                        r.writer_lifespan(*wg, w.qos.lifespan);
                         if w.add_match(guid) {
                             inner.pending.push((*wg, StatusMask::PUBLICATION_MATCHED));
                         }
@@ -2370,6 +2437,7 @@ impl Shared {
             inner.local_writer_asserted(writer, now);
             let w = inner.writers.get_mut(&writer).expect("checked above");
             let matched: Vec<Guid> = w.matched.iter().copied().collect();
+            let expires = expiry(w.qos.lifespan, Some(timestamp), now);
             for r in matched {
                 if r.prefix != self.prefix || directed.is_some_and(|d| d != r) {
                     continue;
@@ -2380,6 +2448,7 @@ impl Shared {
                         sequence_number: sn,
                         source_timestamp: Some(timestamp),
                         related_sample_identity: related,
+                        expires,
                         instance: h,
                         change: change.clone(),
                     };
@@ -2655,6 +2724,17 @@ impl Shared {
 /// starts or stops tracking a remote writer.
 fn apply_sedp_events(inner: &mut Inner, events: Vec<SedpEvent>, now: Instant) {
     for e in events {
+        if matches!(
+            e,
+            SedpEvent::WriterDiscovered(_)
+                | SedpEvent::WriterUpdated(_)
+                | SedpEvent::WriterRemoved(_)
+                | SedpEvent::ReaderDiscovered(_)
+                | SedpEvent::ReaderUpdated(_)
+                | SedpEvent::ReaderRemoved(_)
+        ) {
+            inner.discovery_changed.store(true, Ordering::Relaxed);
+        }
         match e {
             SedpEvent::Matched { local, remote } => {
                 #[cfg(feature = "security")]
@@ -2725,15 +2805,16 @@ fn apply_sedp_events(inner: &mut Inner, events: Vec<SedpEvent>, now: Instant) {
                     if r.add_match(remote) {
                         k |= StatusMask::SUBSCRIPTION_MATCHED;
                     }
-                    if let Some(d) = inner.sedp.remote_writer(&remote)
-                        && r.writer_matched(
+                    if let Some(d) = inner.sedp.remote_writer(&remote) {
+                        r.writer_lifespan(remote, d.lifespan.to_std());
+                        if r.writer_matched(
                             remote,
                             d.liveliness.kind,
                             d.liveliness.lease_duration.to_std(),
                             now,
-                        )
-                    {
-                        k |= StatusMask::LIVELINESS_CHANGED;
+                        ) {
+                            k |= StatusMask::LIVELINESS_CHANGED;
+                        }
                     }
                     if !k.is_empty() {
                         inner.pending.push((local, k));
@@ -3103,7 +3184,9 @@ impl DomainParticipant {
         }
         let mut spdp_config = SpdpConfig::new(domain_id, transport.discovery_multicast_locators());
         spdp_config.announce_period = config.announce_period;
+        let discovery_changed = Arc::new(AtomicBool::new(false));
         let inner = Inner {
+            discovery_changed: discovery_changed.clone(),
             spdp: Spdp::new(data, spdp_config),
             sedp: Sedp::new(prefix, VENDOR_ID, SedpConfig::default()),
             wlp: Wlp::new(
@@ -3179,6 +3262,8 @@ impl DomainParticipant {
             prefix,
             domain_id,
             inner: Mutex::new(inner),
+            discovery_changed,
+            discovery: Mutex::new(None),
             data_arrived: Condvar::new(),
             acknowledged: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -3353,6 +3438,25 @@ impl DomainParticipant {
         ))
     }
 
+    /// Creates a topic named `name` of a type known at run time, whose
+    /// samples are passed already serialized ([`RawSample`]: the
+    /// encapsulation header and the value). The type is registered as by
+    /// [`register_dynamic_type`](Self::register_dynamic_type), so that
+    /// endpoints match as those of
+    /// [`create_dynamic_topic`](Self::create_dynamic_topic) do; the
+    /// samples are not checked against it. A writer refuses a sample
+    /// whose header is of another data representation than its own; a
+    /// reader gives each payload as it came, in the representation and
+    /// byte order of its writer.
+    pub fn create_raw_topic(&self, name: &str, ty: &DynamicType) -> Result<Topic<RawSample>> {
+        self.register_dynamic_type(ty)?;
+        Ok(Topic::new(
+            name,
+            self.shared.clone(),
+            Arc::new(Raw::new(ty)),
+        ))
+    }
+
     /// The type of the topic `topic_name` as the other participants know
     /// it, for a program that was not built with it: the type of a remote
     /// writer (or else reader) of the topic that announced its
@@ -3502,6 +3606,21 @@ impl DomainParticipant {
         self.shared.lock()?.participant_asserted(Instant::now());
         self.shared.flush();
         Ok(())
+    }
+
+    /// Sets the condition triggered (set to true) each time what
+    /// [`discovered_publications`](Self::discovered_publications) and
+    /// [`discovered_subscriptions`](Self::discovered_subscriptions) give
+    /// has changed: a writer or reader of another participant found,
+    /// changed or gone. The program sets it back to false. `None` takes
+    /// it away. For a layer that keeps a picture of the domain (the ROS 2
+    /// graph).
+    pub fn set_discovery_condition(&self, condition: Option<GuardCondition>) {
+        *self
+            .shared
+            .discovery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = condition;
     }
 
     /// The GUID prefixes of the other participants discovered.

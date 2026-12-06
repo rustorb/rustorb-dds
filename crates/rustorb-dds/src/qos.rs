@@ -237,6 +237,14 @@ pub struct DataWriterQos {
     /// in [`crate::DataWriter::offered_deadline_missed_status`]; a
     /// disposed instance is not counted until it is written again.
     pub deadline: Option<Duration>,
+    /// LIFESPAN (DDS 1.4, 2.2.3.16); `None`, infinite, by default. A
+    /// sample is no longer given to anyone once this long has passed
+    /// since its source timestamp: the writer drops it from its history
+    /// (it is not sent again, nor to a reader that comes later), and a
+    /// reader drops it if it was not taken by then. Samples without
+    /// data (dispose, unregister) do not expire. The clocks of the
+    /// writer and the readers must agree.
+    pub lifespan: Option<Duration>,
     /// LIVELINESS (DDS 1.4, 2.2.3.11). The participant asserts AUTOMATIC
     /// writers; a MANUAL_BY_PARTICIPANT or MANUAL_BY_TOPIC writer is
     /// asserted by writing or by `assert_liveliness`, and is lost
@@ -271,6 +279,7 @@ impl Default for DataWriterQos {
             durability: DurabilityKind::Volatile,
             durability_service: DurabilityService::default(),
             deadline: None,
+            lifespan: None,
             liveliness: Liveliness::default(),
             user_data: Vec::new(),
             data_representation: Vec::new(),

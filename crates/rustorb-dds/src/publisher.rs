@@ -148,6 +148,7 @@ impl Publisher {
             data.durability_service = Some(qos.durability_service.to_rtps());
         }
         data.deadline = duration_to_rtps(qos.deadline);
+        data.lifespan = duration_to_rtps(qos.lifespan);
         data.liveliness = qos.liveliness.to_rtps();
         data.user_data = qos.user_data.clone();
         data.data_tags = qos.data_tags.clone();

@@ -140,3 +140,4 @@ pub use status::{
 };
 pub use subscriber::{DataReader, MaxSamples, Sample, Subscriber};
 pub use topic::{ContentFilteredTopic, Topic, TopicDescription};
+pub use typed::RawSample;

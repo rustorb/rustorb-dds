@@ -213,3 +213,60 @@ fn leaving_tells_the_others() {
     }
     assert!(a.discovered_participants().is_empty());
 }
+
+/// LIFESPAN (#155): a sample not taken within the lifespan of its writer
+/// is gone from the reader, in the same participant and in another, and
+/// a reader that comes later does not get it from a TRANSIENT_LOCAL
+/// writer.
+#[test]
+fn lifespan_expires_samples() {
+    const LIFESPAN: Duration = Duration::from_millis(400);
+    let a = participant(63);
+    let b = participant(63);
+    let writer = a
+        .create_publisher()
+        .unwrap()
+        .create_datawriter_with_qos(
+            &a.create_topic::<Greeting>("lifespan").unwrap(),
+            DataWriterQos {
+                lifespan: Some(LIFESPAN),
+                ..transient_local_writer()
+            },
+        )
+        .unwrap();
+    let reader = |p: &DomainParticipant| {
+        p.create_subscriber()
+            .unwrap()
+            .create_datareader_with_qos(
+                &p.create_topic::<Greeting>("lifespan").unwrap(),
+                reader_qos(DurabilityKind::TransientLocal),
+            )
+            .unwrap()
+    };
+    let (local, remote) = (reader(&a), reader(&b));
+    assert!(writer.wait_for_subscriptions(2, WAIT));
+
+    // Taken in time: delivered.
+    writer.write(&greeting(1)).unwrap();
+    assert_eq!(indices(&local, 1), [1]);
+    assert_eq!(indices(&remote, 1), [1]);
+
+    // Not taken in time: gone, and the readers have nothing to read.
+    writer.write(&greeting(2)).unwrap();
+    assert!(remote.wait_for_data(WAIT));
+    assert!(local.wait_for_data(WAIT));
+    std::thread::sleep(LIFESPAN + Duration::from_millis(200));
+    assert!(!remote.wait_for_data(Duration::ZERO));
+    assert!(!local.wait_for_data(Duration::ZERO));
+    assert!(remote.take().is_empty());
+    assert!(local.take().is_empty());
+
+    // A late joiner gets what has not expired only.
+    writer.write(&greeting(3)).unwrap();
+    std::thread::sleep(LIFESPAN + Duration::from_millis(200));
+    writer.write(&greeting(4)).unwrap();
+    let late = reader(&b);
+    assert_eq!(indices(&late, 1), [4]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(late.take().is_empty());
+}

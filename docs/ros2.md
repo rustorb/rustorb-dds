@@ -68,6 +68,24 @@ for (value, info) in s.take()? {
 - `Node::create_writer`・`create_reader` は任意の DDS topic（service の `rq/`・`rr/` など）の writer・reader をノードのものとして作る。service 自体（要求と応答の対応）は rustorb-dds の `rpc` を使う。
 - `writer_of` は SEDP で知った相手の writer を返す。同じ participant の writer の標本と、もう居なくなった writer では `None`。
 
+## グラフ
+
+```rust
+let graph = ros.graph()?;                     // 今のグラフ
+graph.node_names();                           // (名前, ネームスペース)
+graph.topic_names_and_types();                // /chatter → {std_msgs/msg/String}
+graph.service_names_and_types();              // /add_two_ints → {example_interfaces/srv/AddTwoInts}
+graph.publishers("/chatter");                 // GID、ノード、QoS、USER_DATA
+graph.publisher_names_and_types_by_node("/", "talker");
+let changed = ros.graph_condition();          // グラフが変わったかもしれないとき true になる GuardCondition
+```
+
+- `graph` は、SEDP で知った他の participant の writer・reader、他の participant が `ros_discovery_info` に書いたノードと endpoint の対応、自分のノードと endpoint を合わせたもの（`Graph`、`GraphNode`、`GraphEndpoint`）。`ros_discovery_info` は RELIABLE・TRANSIENT_LOCAL・KEEP_ALL の reader で読み、居なくなった participant の分は捨てる。
+- ノードの分からない endpoint（ROS 2 でない DDS のプログラム、または告知がまだ届いていない）は `node` が `None`。
+- service は要求の topic で数える：`rq/` の reader が server、writer が client。型は `pkg/srv/Name`（`_Request`・`_Response` を外す）。
+- `graph_condition` は、他の participant の endpoint が見つかった・変わった・消えたとき（rustorb-dds の `DomainParticipant::set_discovery_condition`）、`ros_discovery_info` に何か届いたとき、自分のノードや endpoint が変わったときに true になる。読む側が false に戻す。
+- `Node::register_endpoint` は、別の方法で作った writer・reader（`create_raw_topic` のものなど）をノードのものとして告知し、グラフに入れる。rmw の層（rustorb/rustorb-dds#157）のため。
+
 ## QoS のプロファイル
 
 | 名前 | reliability | durability | history |
@@ -101,4 +119,3 @@ for (value, info) in s.take()? {
 
 - 型記述サービス（REP-2016、`type_description_interfaces/srv/GetTypeDescription`）の client。juiz の Step 6（OpenJUIZ/juiz#671）で。
 - `.idl` ファイル、action、ROS 2 の名前の置き換え（`{node}` など）と remap。
-- 相手の `ros_discovery_info` を読んでグラフを作ること（今は書くだけ）。

@@ -250,6 +250,94 @@ impl SampleType<DynamicData> for Dynamic {
     }
 }
 
+/// A sample already serialized: the RTPS SerializedPayload, that is the
+/// encapsulation header (4 octets, DDS-XTypes 1.3, 7.6.3.1.2) and the
+/// value in the representation it names. The sample type of a topic made
+/// by [`create_raw_topic`](crate::DomainParticipant::create_raw_topic),
+/// for a layer that serializes by itself (a ROS 2 rmw).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RawSample(pub Vec<u8>);
+
+impl RawSample {
+    /// The payload: the encapsulation header and the value.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The payload, owned.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl From<Vec<u8>> for RawSample {
+    fn from(payload: Vec<u8>) -> Self {
+        RawSample(payload)
+    }
+}
+
+/// [`SampleType`] for a type known at run time whose samples are passed
+/// serialized ([`RawSample`]): the type is used for the instances of a
+/// keyed type only.
+#[derive(Clone)]
+pub(crate) struct Raw(Dynamic);
+
+impl Raw {
+    pub(crate) fn new(ty: &DynamicType) -> Self {
+        Raw(Dynamic::new(ty))
+    }
+}
+
+impl SampleType<RawSample> for Raw {
+    fn type_name(&self) -> &str {
+        &self.0.name
+    }
+
+    fn keyed(&self) -> bool {
+        self.0.keyed
+    }
+
+    fn to_payload(&self, v: &RawSample, encoding: Encoding, _order: ByteOrder) -> Result<Vec<u8>> {
+        // The header must be one of the representation the writer
+        // announced; the value is the caller's.
+        let bad = |what: &str| rustorb_xtypes::Error::BadParameter(what.into());
+        let id =
+            v.0.get(..2)
+                .and_then(|b| EncapsulationId::from_bytes([b[0], b[1]]).ok())
+                .filter(|_| v.0.len() >= 4)
+                .ok_or_else(|| bad("a serialized sample without an encapsulation header"))?;
+        if id.format.encoding() != encoding {
+            return Err(bad(
+                "a serialized sample of another data representation than the writer's",
+            )
+            .into());
+        }
+        let mut buf = rustorb_rtps::pool::take(v.0.len());
+        buf.extend_from_slice(&v.0);
+        Ok(buf)
+    }
+
+    fn decode(&self, payload: &[u8]) -> Option<RawSample> {
+        Some(RawSample(payload.to_vec()))
+    }
+
+    fn instance_of(&self, v: &RawSample) -> Result<InstanceHandle> {
+        if !self.0.keyed {
+            return Ok(InstanceHandle::KEYLESS);
+        }
+        self.0.instance_of_value(&v.0).ok_or_else(|| {
+            rustorb_xtypes::Error::BadParameter(
+                "a serialized sample that is not of the topic's type".into(),
+            )
+            .into()
+        })
+    }
+
+    fn key_ops(&self) -> Arc<dyn KeyOps> {
+        Arc::new(self.0.clone())
+    }
+}
+
 /// The instance of `v`.
 pub(crate) fn instance_of<T: TopicType>(v: &T) -> rustorb_typesupport::Result<InstanceHandle> {
     if T::KEYED {

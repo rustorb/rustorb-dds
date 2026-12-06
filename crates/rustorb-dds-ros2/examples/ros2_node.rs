@@ -17,6 +17,9 @@
 //! `/chatter`, the twist listener `/rustorb_twist_listener` on
 //! `/cmd_vel`; they print what they hear and exit after `count`
 //! messages, or with an error after `timeout_s` seconds (default 60).
+//! Then they print the publishers of their topic in the ROS 2 graph,
+//! each with its node: `graph: /talker publishes /chatter
+//! std_msgs/msg/String`.
 
 use std::time::{Duration, Instant};
 
@@ -136,6 +139,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     got += 1;
                 }
+            }
+            // The publishers of the topic in the graph, with their
+            // nodes: `ros_discovery_info` may come after the data.
+            let full = sub.topic().to_string();
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let graph = ros.graph()?;
+                let publishers = graph.publishers(&full);
+                let known = publishers.iter().all(|p| p.node.is_some());
+                if (known && !publishers.is_empty()) || Instant::now() >= until {
+                    for p in publishers {
+                        let node = p.node.as_ref().map_or("?".to_string(), |(ns, n)| {
+                            rustorb_dds_ros2::names::node_full_name(ns, n)
+                        });
+                        println!(
+                            "rustorb-dds: graph: {node} publishes {full} {}",
+                            p.ros_type()
+                        );
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
         _ => {

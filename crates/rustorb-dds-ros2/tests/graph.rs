@@ -184,3 +184,101 @@ fn discovery_info() {
     let v = latest(&|v| nodes(v).len() == 1);
     assert_eq!(nodes(&v)[0].1, "talker");
 }
+
+/// The graph (#156): the nodes and endpoints of another participant
+/// with their nodes, the participant's own, the condition, and what is
+/// gone.
+#[test]
+fn the_graph_of_two_participants() {
+    use rustorb_dds::{Condition, WaitSet};
+    const WAIT: Duration = Duration::from_secs(10);
+    let ty = string_type();
+    let a = ros_participant(74);
+    let b = ros_participant(74);
+    let condition = b.graph_condition();
+    let waitset = WaitSet::new();
+    waitset
+        .attach_condition(Condition::from(condition.clone()))
+        .unwrap();
+    // The graph of `b` once `f` holds, read each time the condition
+    // says it may have changed.
+    let graph_when = |f: &dyn Fn(&rustorb_dds_ros2::Graph) -> bool| {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            condition.set_trigger_value(false);
+            let g = b.graph().unwrap();
+            if f(&g) {
+                return g;
+            }
+            assert!(Instant::now() < deadline, "timed out: {g:#?}");
+            let _ = waitset.wait(Duration::from_millis(500));
+        }
+    };
+
+    let talker = a.create_node("/demo", "talker").unwrap();
+    let publisher = talker
+        .create_publisher("chatter", &ty, &QosProfile::DEFAULT, &UserData::new())
+        .unwrap();
+    let listener = b.create_node("/", "listener").unwrap();
+    let subscription = listener
+        .create_subscription(
+            "/demo/chatter",
+            &ty,
+            &QosProfile::SENSOR_DATA,
+            &UserData::new(),
+        )
+        .unwrap();
+
+    let g = graph_when(&|g| {
+        g.publishers("/demo/chatter")
+            .iter()
+            .any(|e| e.node.is_some())
+    });
+    assert_eq!(
+        g.node_names(),
+        [
+            ("listener".to_string(), "/".to_string()),
+            ("talker".to_string(), "/demo".to_string())
+        ]
+    );
+    assert!(g.nodes.iter().any(|n| n.local && n.name == "listener"));
+    assert!(g.nodes.iter().any(|n| !n.local && n.name == "talker"));
+    let types = g.topic_names_and_types();
+    assert_eq!(
+        types["/demo/chatter"].iter().collect::<Vec<_>>(),
+        ["std_msgs/msg/String"]
+    );
+    let p = g.publishers("/demo/chatter");
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].gid, publisher.gid());
+    assert_eq!(p[0].participant_gid, a.gid());
+    assert!(!p[0].local);
+    assert_eq!(p[0].node, Some(("/demo".into(), "talker".into())));
+    assert_eq!(p[0].reliability, rustorb_dds::ReliabilityKind::Reliable);
+    assert_eq!(p[0].user_data().type_hash(), Some(ty.type_hash()));
+    let s = g.subscriptions("/demo/chatter");
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].gid, subscription.gid());
+    assert!(s[0].local);
+    assert_eq!(s[0].node, Some(("/".into(), "listener".into())));
+    assert_eq!(s[0].reliability, rustorb_dds::ReliabilityKind::BestEffort);
+    assert_eq!(
+        g.publisher_names_and_types_by_node("/demo", "talker").len(),
+        1
+    );
+    assert_eq!(
+        g.subscriber_names_and_types_by_node("/", "listener").len(),
+        1
+    );
+    assert!(g.service_names_and_types().is_empty());
+
+    // The publisher dropped, then the node, then the participant.
+    drop(publisher);
+    let g = graph_when(&|g| g.publishers("/demo/chatter").is_empty());
+    assert!(g.nodes.iter().any(|n| n.name == "talker"));
+    drop(talker);
+    graph_when(&|g| !g.nodes.iter().any(|n| n.name == "talker"));
+    drop(a);
+    let g = graph_when(&|g| g.endpoints.iter().all(|e| e.local));
+    assert_eq!(g.subscriptions("/demo/chatter").len(), 1);
+}

@@ -87,6 +87,8 @@ pub struct EndpointData {
     pub durability_service: Option<DurabilityService>,
     /// DEADLINE period; infinite by default.
     pub deadline: Duration,
+    /// LIFESPAN duration (writers only); infinite by default.
+    pub lifespan: Duration,
     /// LIVELINESS.
     pub liveliness: Liveliness,
     /// PARTITION; empty means the default partition.
@@ -189,6 +191,7 @@ impl EndpointData {
             durability: DurabilityKind::Volatile,
             durability_service: None,
             deadline: Duration::INFINITE,
+            lifespan: Duration::INFINITE,
             liveliness: Liveliness::default(),
             partitions: Vec::new(),
             user_data: Vec::new(),
@@ -263,6 +266,9 @@ impl EndpointData {
         }
         if self.deadline != Duration::INFINITE {
             l.push(b.duration(pid::DEADLINE, self.deadline));
+        }
+        if self.lifespan != Duration::INFINITE {
+            l.push(b.duration(pid::LIFESPAN, self.lifespan));
         }
         if self.liveliness != Liveliness::default() {
             l.push(self.liveliness.to_parameter(&b));
@@ -385,6 +391,7 @@ impl EndpointData {
                     d.durability_service = DurabilityService::from_parameter(&v, p).ok()
                 }
                 pid::DEADLINE => d.deadline = v.duration(p)?,
+                pid::LIFESPAN => d.lifespan = v.duration(p)?,
                 pid::LIVELINESS => d.liveliness = Liveliness::from_parameter(&v, p)?,
                 pid::PARTITION => d.partitions = v.strings(p)?,
                 pid::USER_DATA => d.user_data = v.octets(p)?,
