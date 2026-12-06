@@ -613,3 +613,49 @@ fn raw_samples_are_written_and_read() {
         .unwrap();
     assert!(raw_writer.write(&RawSample(xcdr2)).is_err());
 }
+
+/// A participant that announces no TypeInformation
+/// (`ParticipantConfig::type_information`), though its type is
+/// registered: its endpoints match by the name of the type, and a
+/// reader that wants the types validated does not match them.
+#[test]
+fn a_participant_can_announce_no_type_information() {
+    let mut config = ParticipantConfig::localhost(62);
+    config.announce_period = Duration::from_millis(200);
+    config.type_information = false;
+    let (a, b) = (
+        DomainParticipant::with_config(config).unwrap(),
+        participant(62),
+    );
+    a.register_type::<Greeting>().unwrap();
+    b.register_type::<Greeting>().unwrap();
+    let topic_a = a.create_topic::<Greeting>("xt").unwrap();
+    let topic_b = b.create_topic::<Greeting>("xt").unwrap();
+    let writer = a
+        .create_publisher()
+        .unwrap()
+        .create_datawriter(&topic_a)
+        .unwrap();
+    let subscriber = b.create_subscriber().unwrap();
+    let reader = subscriber
+        .create_datareader_with_qos(&topic_b, reliable_reader())
+        .unwrap();
+    assert_eq!(exchange(&writer, &reader).len(), 3);
+
+    let strict = subscriber
+        .create_datareader_with_qos(
+            &topic_b,
+            DataReaderQos {
+                type_consistency: TypeConsistency {
+                    force_type_validation: true,
+                    ..TypeConsistency::default()
+                },
+                ..reliable_reader()
+            },
+        )
+        .unwrap();
+    wait_until("INCONSISTENT_TOPIC", || {
+        topic_b.inconsistent_topic_status().total_count == 1
+    });
+    assert!(strict.matched_publications().is_empty());
+}

@@ -105,6 +105,17 @@ pub struct ParticipantConfig {
     /// to one reader on this host through multicast loopback, in small
     /// datagrams, at two to four times the round trip of unicast (#125).
     pub user_multicast: bool,
+    /// Whether the writers and readers announce the TypeInformation of
+    /// their types (DDS-XTypes 1.3, 7.6.3.2.2), when their type is
+    /// registered. True by default. With it, a writer and a reader that
+    /// both announce one match by the assignability of their types;
+    /// without it, an endpoint of this participant matches by the name
+    /// of its type alone (7.6.3.4.2). ROS 2 names its types so that the
+    /// name says the type, and Fast DDS 3 (ROS 2 Kilted and later) does
+    /// not match an endpoint whose TypeInformation it cannot resolve to
+    /// the type it has: a participant of ROS 2 nodes turns this off
+    /// (rustorb-dds-ros2 does).
+    pub type_information: bool,
     /// The directory of the files in which PERSISTENT writers keep their
     /// samples. `None`, the default, is the `RUSTORB_DDS_PERSISTENCE_DIR`
     /// environment variable when it is set, and otherwise
@@ -156,6 +167,7 @@ impl ParticipantConfig {
             user_data: Vec::new(),
             shared_memory: true,
             user_multicast: false,
+            type_information: true,
             persistence_directory: None,
             #[cfg(feature = "security")]
             security: None,
@@ -1605,6 +1617,8 @@ pub(crate) struct Shared {
     /// The condition triggered then
     /// ([`DomainParticipant::set_discovery_condition`]).
     discovery: Mutex<Option<GuardCondition>>,
+    /// [`ParticipantConfig::type_information`].
+    announce_type_information: bool,
     /// Signalled when a reader gets data.
     pub(crate) data_arrived: Condvar,
     /// Signalled when a writer's readers acknowledge changes or go away.
@@ -1967,11 +1981,16 @@ impl Shared {
         Ok(Guid::new(self.prefix, EntityId::user(key, kind)))
     }
 
-    /// The TypeInformation of a registered type.
+    /// The TypeInformation of a registered type, for an endpoint to
+    /// announce: none when the participant announces none
+    /// ([`ParticipantConfig::type_information`]).
     pub(crate) fn type_information(
         &self,
         type_name: &str,
     ) -> Result<Option<rustorb_xtypes::type_object::TypeInformation>> {
+        if !self.announce_type_information {
+            return Ok(None);
+        }
         Ok(self
             .lock()?
             .types
@@ -3264,6 +3283,7 @@ impl DomainParticipant {
             inner: Mutex::new(inner),
             discovery_changed,
             discovery: Mutex::new(None),
+            announce_type_information: config.type_information,
             data_arrived: Condvar::new(),
             acknowledged: Condvar::new(),
             stop: AtomicBool::new(false),

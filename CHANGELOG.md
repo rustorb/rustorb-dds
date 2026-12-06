@@ -10,6 +10,12 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- `ParticipantConfig::type_information` (#159): turned off, the writers
+  and readers of the participant announce no TypeInformation and match
+  by the name of the type alone. `RosParticipant` turns it off: Fast DDS
+  3 (ROS 2 Kilted and later) does not match an endpoint whose
+  TypeInformation it cannot resolve to its own type, and ROS 2 names its
+  types so that the name says the type.
 - rustorb-dds-ros2: the ROS 2 graph (#156). `RosParticipant::graph`
   gives the nodes and the writers and readers with their nodes, from
   SEDP, from what the other participants write on `ros_discovery_info`

@@ -65,6 +65,7 @@ for (value, info) in s.take()? {
 
 - `ros_discovery_info`（型 `rmw_dds_common/msg/ParticipantEntitiesInfo`）に、participant の GID と、各ノードのネームスペース・名前・reader と writer の GID を書く。GID は DDS の GUID の 16 octet。ノードやその reader・writer を作るたび、drop するたびに全体を書き直す。writer は RELIABLE・TRANSIENT_LOCAL・KEEP_LAST(1) で、後から来た相手も最新を受け取る。これが無いと ROS 2 は `ros2 node list` にノードを出さず、`ros2 topic info -v` で `_NODE_NAME_UNKNOWN_` と出す（通信はできる）。
 - writer・reader の USER_DATA は `typehash=...;` と、渡した `UserData` の項目。
+- `RosParticipant` の writer・reader は TypeInformation を載せない（`ParticipantConfig::type_information` を切る）。ROS 2 は型の名前で照合する。Fast DDS 3（Kilted 以降の rmw_fastrtps）は、相手の TypeInformation を自分の型に解決できないとマッチしない（#159）。
 - `Node::create_writer`・`create_reader` は任意の DDS topic（service の `rq/`・`rr/` など）の writer・reader をノードのものとして作る。service 自体（要求と応答の対応）は rustorb-dds の `rpc` を使う。
 - `writer_of` は SEDP で知った相手の writer を返す。同じ participant の writer の標本と、もう居なくなった writer では `None`。
 

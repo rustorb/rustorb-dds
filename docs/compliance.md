@@ -133,7 +133,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 | extensibility（FINAL、APPENDABLE、MUTABLE）、`@key`、`@optional`、`@id`、`@autoid`、`@hashid`、`@must_understand`、`@try_construct` | ✅ | |
 | XCDR1、XCDR2（PLAIN、DELIMITED、PL）、DHEADER、EMHEADER | ✅ | encapsulation id は Table 60 で書き、Table 39 も読む |
 | XML データ表現 | ❌ | |
-| TypeObject（MINIMAL、COMPLETE）、TypeIdentifier、TypeInformation（7.3.4、7.6.3.2） | ✅ | |
+| TypeObject（MINIMAL、COMPLETE）、TypeIdentifier、TypeInformation（7.3.4、7.6.3.2） | ✅ | `ParticipantConfig::type_information` を切ると TypeInformation を載せず、型の名前だけで照合する（ROS 2 用、#159） |
 | 型の表現：IDL、XML（7.3.2、7.3.3） | ❌ | TypeObject だけ |
 | 型の assignability（7.2.4）と TYPE_CONSISTENCY_ENFORCEMENT（7.6.3.4） | ✅ | |
 | TypeLookup service（7.6.3.3）：`getTypes`、`getTypeDependencies` | ✅ | OpenDDS は SCC identifier の getTypes に答えない（interop/README.md） |
