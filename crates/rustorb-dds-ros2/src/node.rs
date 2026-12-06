@@ -274,7 +274,14 @@ impl RosParticipant {
 
     /// A participant of `config`. Its USER_DATA gets `enclave=/;` unless
     /// it already has an enclave.
+    ///
+    /// Its writers and readers announce no TypeInformation
+    /// ([`ParticipantConfig::type_information`] is turned off): ROS 2
+    /// matches by the name of the type, and Fast DDS 3 (ROS 2 Kilted and
+    /// later) does not match an endpoint that announces a TypeInformation
+    /// other than its own.
     pub fn with_config(mut config: ParticipantConfig) -> Result<RosParticipant> {
+        config.type_information = false;
         let mut user_data = UserData::parse(&config.user_data);
         if user_data.get(ENCLAVE_KEY).is_none() {
             let mut u = UserData::new();
