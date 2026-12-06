@@ -17,9 +17,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustorb_dds::{
-    DataReader, DataWriter, DiscoveredEndpoint, DomainParticipant, DynamicData, Guid,
-    ParticipantConfig, SampleInfo,
+    DataReader, DataReaderQos, DataWriter, DiscoveredEndpoint, DomainParticipant, DurabilityKind,
+    DynamicData, GuardCondition, Guid, History, ParticipantConfig, Reliability, ReliabilityKind,
+    SampleInfo,
 };
+
+use crate::graph::{Graph, GraphEndpoint, GraphNode};
 
 use crate::library::{MessageType, TypeLibrary};
 use crate::names::{
@@ -43,9 +46,30 @@ struct NodeEntry {
     writers: Vec<Guid>,
 }
 
+/// What the graph says of a writer or reader of this participant.
+#[derive(Clone, Debug)]
+struct LocalEndpoint {
+    writer: bool,
+    dds_topic: String,
+    dds_type: String,
+    reliability: ReliabilityKind,
+    durability: DurabilityKind,
+    user_data: Vec<u8>,
+}
+
 struct Context {
     info_type: MessageType,
     info_writer: DataWriter<DynamicData>,
+    /// Reads what the other participants write on `ros_discovery_info`.
+    info_reader: DataReader<DynamicData>,
+    /// The nodes of the other participants, as last read: by the GID of
+    /// the participant, the namespace, the name, the readers and the
+    /// writers of each node.
+    remote: Mutex<BTreeMap<[u8; 16], Vec<NodeEntry>>>,
+    /// The writers and readers of the nodes of this participant.
+    endpoints: Mutex<BTreeMap<Guid, LocalEndpoint>>,
+    /// Triggered when the graph may have changed.
+    graph_condition: GuardCondition,
     nodes: Mutex<BTreeMap<u64, NodeEntry>>,
     next_node: AtomicU64,
     publisher: rustorb_dds::Publisher,
@@ -94,7 +118,131 @@ impl Context {
         // Under the lock, so that the last one written is the latest.
         self.info_writer.write(&data)?;
         drop(nodes);
+        self.graph_condition.set_trigger_value(true);
         Ok(())
+    }
+
+    /// Takes in what came on `ros_discovery_info`, and forgets the
+    /// participants that are gone.
+    fn read_remote(&self) -> Result<()> {
+        let own = self.participant.guid().to_bytes();
+        let mut remote = self.remote.lock().expect("not poisoned");
+        for s in self.info_reader.take() {
+            let Some(data) = s.data else { continue };
+            let info = self.info_type.from_data(&data)?;
+            let gid_of = |v: &Value| -> Option<[u8; 16]> {
+                match v.get("data")? {
+                    Value::Bytes(b) => b.as_slice().try_into().ok(),
+                    _ => None,
+                }
+            };
+            let gids = |v: Option<&Value>| -> Vec<Guid> {
+                match v {
+                    Some(Value::List(l)) => {
+                        l.iter().filter_map(gid_of).map(Guid::from_bytes).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            };
+            let text = |v: Option<&Value>| match v {
+                Some(Value::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let Some(participant) = info.get("gid").and_then(gid_of) else {
+                continue;
+            };
+            if participant == own {
+                continue;
+            }
+            let nodes = match info.get("node_entities_info_seq") {
+                Some(Value::List(l)) => l
+                    .iter()
+                    .map(|n| NodeEntry {
+                        namespace: text(n.get("node_namespace")),
+                        name: text(n.get("node_name")),
+                        readers: gids(n.get("reader_gid_seq")),
+                        writers: gids(n.get("writer_gid_seq")),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            remote.insert(participant, nodes);
+        }
+        let alive = self.participant.discovered_participants();
+        remote.retain(|gid, _| alive.iter().any(|p| p.0[..] == gid[..12]));
+        Ok(())
+    }
+
+    /// The graph now.
+    fn graph(&self) -> Result<Graph> {
+        self.read_remote()?;
+        let own = self.participant.guid().to_bytes();
+        let mut g = Graph::default();
+        let node_of = |nodes: &[&NodeEntry], guid: &Guid| -> Option<(String, String)> {
+            nodes
+                .iter()
+                .find(|n| n.readers.contains(guid) || n.writers.contains(guid))
+                .map(|n| (n.namespace.clone(), n.name.clone()))
+        };
+        {
+            let nodes = self.nodes.lock().expect("not poisoned");
+            let nodes: Vec<&NodeEntry> = nodes.values().collect();
+            g.nodes.extend(nodes.iter().map(|n| GraphNode {
+                namespace: n.namespace.clone(),
+                name: n.name.clone(),
+                participant_gid: own,
+                local: true,
+            }));
+            let endpoints = self.endpoints.lock().expect("not poisoned");
+            g.endpoints
+                .extend(endpoints.iter().map(|(guid, e)| GraphEndpoint {
+                    gid: guid.to_bytes(),
+                    participant_gid: own,
+                    writer: e.writer,
+                    dds_topic: e.dds_topic.clone(),
+                    dds_type: e.dds_type.clone(),
+                    reliability: e.reliability,
+                    durability: e.durability,
+                    user_data: e.user_data.clone(),
+                    node: node_of(&nodes, guid),
+                    local: true,
+                }));
+        }
+        let remote = self.remote.lock().expect("not poisoned");
+        for (gid, nodes) in remote.iter() {
+            g.nodes.extend(nodes.iter().map(|n| GraphNode {
+                namespace: n.namespace.clone(),
+                name: n.name.clone(),
+                participant_gid: *gid,
+                local: false,
+            }));
+        }
+        let discovered = [
+            (true, self.participant.discovered_publications(None)),
+            (false, self.participant.discovered_subscriptions(None)),
+        ];
+        for (writer, list) in discovered {
+            for d in list {
+                let participant_gid = d.participant_guid.to_bytes();
+                let nodes: Vec<&NodeEntry> = remote
+                    .get(&participant_gid)
+                    .map(|v| v.iter().collect())
+                    .unwrap_or_default();
+                g.endpoints.push(GraphEndpoint {
+                    gid: d.guid.to_bytes(),
+                    participant_gid,
+                    writer,
+                    node: node_of(&nodes, &d.guid),
+                    dds_topic: d.topic_name,
+                    dds_type: d.type_name,
+                    reliability: d.reliability,
+                    durability: d.durability,
+                    user_data: d.user_data,
+                    local: false,
+                });
+            }
+        }
+        Ok(g)
     }
 
     fn change(&self, node: u64, f: impl FnOnce(&mut NodeEntry)) -> Result<()> {
@@ -147,9 +295,28 @@ impl RosParticipant {
             &topic,
             QosProfile::TRANSIENT_LOCAL.writer_qos(ud.to_bytes()),
         )?;
+        // Each participant writes its own sample of a type without a
+        // key: all are kept until read.
+        let info_reader = subscriber.create_datareader_with_qos(
+            &topic,
+            DataReaderQos {
+                reliability: Reliability::reliable(),
+                durability: DurabilityKind::TransientLocal,
+                history: History::KeepAll,
+                ..DataReaderQos::default()
+            },
+        )?;
+        let graph_condition = GuardCondition::new();
+        participant.set_discovery_condition(Some(graph_condition.clone()));
+        let c = graph_condition.clone();
+        info_reader.on_data_available(move |_| c.set_trigger_value(true));
         let ctx = Arc::new(Context {
             info_type,
             info_writer,
+            info_reader,
+            remote: Mutex::new(BTreeMap::new()),
+            endpoints: Mutex::new(BTreeMap::new()),
+            graph_condition,
             nodes: Mutex::new(BTreeMap::new()),
             next_node: AtomicU64::new(1),
             publisher,
@@ -192,6 +359,23 @@ impl RosParticipant {
             namespace: namespace.to_string(),
             name: name.to_string(),
         })
+    }
+
+    /// The ROS 2 graph as this participant sees it now
+    /// ([`crate::graph`]): its own nodes and endpoints, and those of the
+    /// other participants as far as discovery and `ros_discovery_info`
+    /// have told.
+    pub fn graph(&self) -> Result<Graph> {
+        self.ctx.graph()
+    }
+
+    /// A condition set to true each time the graph may have changed: an
+    /// endpoint of another participant found, changed or gone, news on
+    /// `ros_discovery_info`, or a node or endpoint of this participant
+    /// made or dropped. The program sets it back to false, then reads
+    /// [`graph`](Self::graph).
+    pub fn graph_condition(&self) -> GuardCondition {
+        self.ctx.graph_condition.clone()
     }
 
     /// The writer of a sample, as discovered: its participant and its
@@ -291,16 +475,15 @@ impl Node {
             .ctx
             .publisher
             .create_datawriter_with_qos(&topic, qos.writer_qos(Node::user_data(ty, extra)))?;
-        let guid = writer.guid();
-        self.ctx.change(self.id, |n| n.writers.push(guid))?;
-        Ok(NodeWriter {
-            writer,
-            entry: EndpointEntry {
-                ctx: self.ctx.clone(),
-                node: self.id,
-                guid,
-            },
-        })
+        let entry = self.register(
+            writer.guid(),
+            true,
+            dds_topic,
+            &ty.dynamic_type().get_name(),
+            qos,
+            Node::user_data(ty, extra),
+        )?;
+        Ok(NodeWriter { writer, entry })
     }
 
     /// A reader of DDS topic `dds_topic` of `ty`, counted as this node's.
@@ -319,16 +502,83 @@ impl Node {
             .ctx
             .subscriber
             .create_datareader_with_qos(&topic, qos.reader_qos(Node::user_data(ty, extra)))?;
-        let guid = reader.guid();
-        self.ctx.change(self.id, |n| n.readers.push(guid))?;
-        Ok(NodeReader {
-            reader,
-            entry: EndpointEntry {
-                ctx: self.ctx.clone(),
-                node: self.id,
-                guid,
+        let entry = self.register(
+            reader.guid(),
+            false,
+            dds_topic,
+            &ty.dynamic_type().get_name(),
+            qos,
+            Node::user_data(ty, extra),
+        )?;
+        Ok(NodeReader { reader, entry })
+    }
+
+    fn register(
+        &self,
+        guid: Guid,
+        writer: bool,
+        dds_topic: &str,
+        dds_type: &str,
+        qos: &QosProfile,
+        user_data: Vec<u8>,
+    ) -> Result<EndpointEntry> {
+        let e = LocalEndpoint {
+            writer,
+            dds_topic: dds_topic.to_string(),
+            dds_type: dds_type.to_string(),
+            reliability: if qos.reliable {
+                ReliabilityKind::Reliable
+            } else {
+                ReliabilityKind::BestEffort
             },
-        })
+            durability: if qos.transient_local {
+                DurabilityKind::TransientLocal
+            } else {
+                DurabilityKind::Volatile
+            },
+            user_data,
+        };
+        self.ctx
+            .endpoints
+            .lock()
+            .expect("not poisoned")
+            .insert(guid, e);
+        // The guard first: it takes the endpoint out again if the
+        // announcement fails.
+        let entry = EndpointEntry {
+            ctx: self.ctx.clone(),
+            node: self.id,
+            guid,
+        };
+        self.ctx.change(self.id, |n| {
+            if writer {
+                n.writers.push(guid)
+            } else {
+                n.readers.push(guid)
+            }
+        })?;
+        Ok(entry)
+    }
+
+    /// Counts a DDS writer (or reader) made otherwise, on the
+    /// participant of this node, as an endpoint of this node: it is
+    /// announced on `ros_discovery_info` and is in the
+    /// [graph](RosParticipant::graph) until the [`Registration`] is
+    /// dropped. For a layer that makes its own writers and readers (with
+    /// [`create_raw_topic`](DomainParticipant::create_raw_topic), for
+    /// instance). `qos` and `user_data` are what the endpoint was made
+    /// with.
+    pub fn register_endpoint(
+        &self,
+        guid: Guid,
+        writer: bool,
+        dds_topic: &str,
+        dds_type: &str,
+        qos: &QosProfile,
+        user_data: &[u8],
+    ) -> Result<Registration> {
+        self.register(guid, writer, dds_topic, dds_type, qos, user_data.to_vec())
+            .map(Registration)
     }
 
     /// The DDS topics of the requests and replies of service `service`
@@ -364,12 +614,22 @@ struct EndpointEntry {
 impl Drop for EndpointEntry {
     fn drop(&mut self) {
         let guid = self.guid;
+        self.ctx
+            .endpoints
+            .lock()
+            .expect("not poisoned")
+            .remove(&guid);
         let _ = self.ctx.change(self.node, |n| {
             n.readers.retain(|g| *g != guid);
             n.writers.retain(|g| *g != guid);
         });
     }
 }
+
+/// An endpoint counted as a node's with [`Node::register_endpoint`]:
+/// taken out of the node's endpoints when dropped.
+#[derive(Debug)]
+pub struct Registration(#[allow(dead_code)] EndpointEntry);
 
 /// A DDS writer of a node: taken out of the node's endpoints when dropped.
 #[derive(Debug)]

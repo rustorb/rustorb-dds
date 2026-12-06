@@ -10,6 +10,18 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- rustorb-dds-ros2: the ROS 2 graph (#156). `RosParticipant::graph`
+  gives the nodes and the writers and readers with their nodes, from
+  SEDP, from what the other participants write on `ros_discovery_info`
+  (now read too) and from the participant's own; `Graph` answers the
+  questions of ROS 2 (node names, topic and service names and types,
+  publishers and subscriptions of a topic, servers and clients of a
+  service, the same by node). `RosParticipant::graph_condition` tells
+  when it may have changed. `Node::register_endpoint` counts an endpoint
+  made otherwise as a node's.
+- `DomainParticipant::set_discovery_condition` (#156): a GuardCondition
+  set when a writer or reader of another participant is found, changed
+  or gone.
 - LIFESPAN (#155): `DataWriterQos::lifespan`. A sample is gone once the
   lifespan has passed since its source timestamp: from the history of the
   writer (not sent again, nor to a reader that comes later) and from the

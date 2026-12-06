@@ -259,6 +259,9 @@ ros_to_node() {
   kill -INT "$talker" 2>/dev/null
   wait "$talker" 2>/dev/null
   [ "$(grep -c 'I heard: \[Hello World: [0-9]*\] (RIHS01_df668c74' "$dir/listener.log")" -ge "$COUNT" ] || ok=0
+  # The graph: the talker's publisher with its node, read from
+  # ros_discovery_info.
+  grep -q 'graph: /[a-zA-Z_0-9/]* publishes /chatter std_msgs/msg/String' "$dir/listener.log" || ok=0
   if have_ros2_cli; then
     RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN \
       timeout -s INT $((TIMEOUT + 10)) ros2 topic pub -r 5 /cmd_vel geometry_msgs/msg/Twist \

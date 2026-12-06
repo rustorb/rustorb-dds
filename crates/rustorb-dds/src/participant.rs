@@ -40,7 +40,7 @@ use rustorb_xtypes::typelookup::{
 };
 use rustorb_xtypes::types::{DescribeType, TypeObjects};
 
-use crate::condition::Waker;
+use crate::condition::{GuardCondition, Waker};
 use crate::error::{Error, Result};
 use crate::instance::{self, Incoming, InstanceHandle, ReaderHistory};
 use crate::listener::{
@@ -1394,6 +1394,9 @@ pub(crate) struct Inner {
     /// [`Shared::flush`] to hand to their listeners, or else to mark as
     /// changed for their StatusConditions.
     pending: Vec<(Guid, StatusMask)>,
+    /// Set when what is known of the other participants' endpoints
+    /// changed: `Shared::flush` then triggers the discovery condition.
+    discovery_changed: Arc<AtomicBool>,
     /// The TypeObjects of the registered types, by type name.
     types: HashMap<String, TypeObjects>,
     /// The registered types, by type name, for content filters.
@@ -1597,6 +1600,11 @@ pub(crate) struct Shared {
     pub(crate) prefix: GuidPrefix,
     domain_id: u32,
     inner: Mutex<Inner>,
+    /// Set under the lock when the endpoints discovered changed.
+    discovery_changed: Arc<AtomicBool>,
+    /// The condition triggered then
+    /// ([`DomainParticipant::set_discovery_condition`]).
+    discovery: Mutex<Option<GuardCondition>>,
     /// Signalled when a reader gets data.
     pub(crate) data_arrived: Condvar,
     /// Signalled when a writer's readers acknowledge changes or go away.
@@ -1715,6 +1723,16 @@ impl Shared {
     /// participant's thread, or the one that wrote), without the lock: it
     /// may call any operation, but should be quick.
     pub(crate) fn flush(&self) {
+        if self.discovery_changed.swap(false, Ordering::Relaxed) {
+            let c = self
+                .discovery
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(c) = c {
+                c.set_trigger_value(true);
+            }
+        }
         let mut calls: Vec<ListenerCall> = Vec::new();
         let mut any = false;
         {
@@ -2706,6 +2724,17 @@ impl Shared {
 /// starts or stops tracking a remote writer.
 fn apply_sedp_events(inner: &mut Inner, events: Vec<SedpEvent>, now: Instant) {
     for e in events {
+        if matches!(
+            e,
+            SedpEvent::WriterDiscovered(_)
+                | SedpEvent::WriterUpdated(_)
+                | SedpEvent::WriterRemoved(_)
+                | SedpEvent::ReaderDiscovered(_)
+                | SedpEvent::ReaderUpdated(_)
+                | SedpEvent::ReaderRemoved(_)
+        ) {
+            inner.discovery_changed.store(true, Ordering::Relaxed);
+        }
         match e {
             SedpEvent::Matched { local, remote } => {
                 #[cfg(feature = "security")]
@@ -3155,7 +3184,9 @@ impl DomainParticipant {
         }
         let mut spdp_config = SpdpConfig::new(domain_id, transport.discovery_multicast_locators());
         spdp_config.announce_period = config.announce_period;
+        let discovery_changed = Arc::new(AtomicBool::new(false));
         let inner = Inner {
+            discovery_changed: discovery_changed.clone(),
             spdp: Spdp::new(data, spdp_config),
             sedp: Sedp::new(prefix, VENDOR_ID, SedpConfig::default()),
             wlp: Wlp::new(
@@ -3231,6 +3262,8 @@ impl DomainParticipant {
             prefix,
             domain_id,
             inner: Mutex::new(inner),
+            discovery_changed,
+            discovery: Mutex::new(None),
             data_arrived: Condvar::new(),
             acknowledged: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -3573,6 +3606,21 @@ impl DomainParticipant {
         self.shared.lock()?.participant_asserted(Instant::now());
         self.shared.flush();
         Ok(())
+    }
+
+    /// Sets the condition triggered (set to true) each time what
+    /// [`discovered_publications`](Self::discovered_publications) and
+    /// [`discovered_subscriptions`](Self::discovered_subscriptions) give
+    /// has changed: a writer or reader of another participant found,
+    /// changed or gone. The program sets it back to false. `None` takes
+    /// it away. For a layer that keeps a picture of the domain (the ROS 2
+    /// graph).
+    pub fn set_discovery_condition(&self, condition: Option<GuardCondition>) {
+        *self
+            .shared
+            .discovery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = condition;
     }
 
     /// The GUID prefixes of the other participants discovered.

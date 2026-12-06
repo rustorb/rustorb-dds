@@ -42,6 +42,7 @@
 //! # Ok::<(), rustorb_dds_ros2::Error>(())
 //! ```
 
+pub mod graph;
 pub mod library;
 pub mod msg;
 pub mod names;
@@ -53,6 +54,7 @@ pub mod value;
 
 use std::fmt;
 
+pub use graph::{Graph, GraphEndpoint, GraphNode};
 pub use library::{MessageType, ServiceType, TypeLibrary};
 pub use node::{Node, RosParticipant, RosPublisher, RosSubscription};
 pub use qos::QosProfile;
