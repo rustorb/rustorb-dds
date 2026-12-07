@@ -292,3 +292,35 @@ fn builtin_types() {
     let time = l.message("builtin_interfaces/msg/Time").unwrap();
     assert_eq!(time.fields().len(), 2);
 }
+
+#[test]
+fn parts_of_services_and_actions_given_as_text() {
+    // What a layer that has the parts of an action taken apart gives.
+    let mut l = TypeLibrary::new();
+    l.add_text("demo_msgs/action/Count_Goal", "int32 to\n")
+        .unwrap();
+    l.add_text(
+        "demo_msgs/action/Count_SendGoal_Request",
+        "uint8[16] goal_id\ndemo_msgs/action/Count_Goal goal\n",
+    )
+    .unwrap();
+    let request = l.part("demo_msgs/action/Count_SendGoal_Request").unwrap();
+    assert_eq!(
+        request.dynamic_type().get_name(),
+        "demo_msgs::action::dds_::Count_SendGoal_Request_"
+    );
+    let goal = l.part("demo_msgs/action/Count_Goal").unwrap();
+    assert_eq!(
+        goal.dynamic_type().get_name(),
+        "demo_msgs::action::dds_::Count_Goal_"
+    );
+    assert_eq!(request.fields()[1].name, "goal");
+    // A part nobody gave is not found, and is not a field of a message.
+    assert!(l.part("demo_msgs/action/Count_Result").is_err());
+    l.add_text("demo_msgs/msg/Bad", "demo_msgs/action/Count_Result r\n")
+        .unwrap();
+    assert!(matches!(
+        l.message("demo_msgs/msg/Bad"),
+        Err(Error::Parse(_))
+    ));
+}

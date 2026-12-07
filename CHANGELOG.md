@@ -10,6 +10,15 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- For the services of an rmw layer (#163): `rpc::Request` has
+  `source_timestamp`, `Requester::take_all_replies_with_time` gives each
+  reply with its source timestamp, and `Replier::holds_requests` says
+  whether requests wait for their requester's reply reader to be matched.
+- rustorb-dds-ros2: `TypeLibrary::part` makes the type of a part of a
+  service or an action (`pkg/srv/Name_Request`,
+  `pkg/action/Name_SendGoal_Request`) from its definition as a message
+  given with `add_text`, and such a part can be the type of a field of
+  another (#163).
 - rustorb-dds-ros2: more of the graph (#161). `GraphEndpoint::qos`
   (`EndpointQos`) has DEADLINE, LIFESPAN and LIVELINESS with RELIABILITY
   and DURABILITY (which were fields of `GraphEndpoint`), and HISTORY for
@@ -62,6 +71,15 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Fixed
 
+- The first data of a TRANSIENT_LOCAL Fast DDS writer came only after
+  its periodic HEARTBEAT, 3 s (#163): a ROS 2 node of rustorb-dds saw the
+  nodes of rmw_fastrtps_cpp that late. Fast DDS writers answer the
+  ACKNACK a reader sends when it matches them only when its set has base
+  0, as that of Fast DDS readers; a reader now sends it so to Fast DDS
+  writers (`ReliableReader::ask_from_zero`), and to any writer sends it
+  again (after 50 ms, then twice as long each time, 6 times) until the
+  first HEARTBEAT comes, for when the writer had not matched the reader
+  yet.
 - The reliable throughput of 1 MiB samples fell by a fifth after the
   buffers of large samples were reused (#148) (#150): the writer made and
   freed a buffer for each message of a sample's DATA_FRAGs, and glibc

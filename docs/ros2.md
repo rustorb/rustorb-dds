@@ -32,6 +32,7 @@ add.request();          // example_interfaces/srv/AddTwoInts_Request（rq/ の�
 ```
 
 - 型 `pkg/msg/Name` は、探し先のディレクトリを順に見て最初にある `<dir>/<pkg>/msg/Name.msg`（または `<dir>/share/<pkg>/msg/Name.msg`）。`add_ament_prefix_path` は `AMENT_PREFIX_PATH` の各 `<prefix>/share` を足す。ファイルが無ければ `add_text` で渡した文字列、それも無ければ組み込みの定義（`builtin_interfaces/msg/Time`、`service_msgs/msg/ServiceEventInfo`、`rmw_dds_common/msg/Gid`・`NodeEntitiesInfo`・`ParticipantEntitiesInfo`。service の型ハッシュとノードの告知に要るもの）。
+- `part("pkg/srv/Name_Request")`・`part("pkg/action/Name_SendGoal_Request")` は、service や action の部分の型を、`add_text` でその名前のメッセージとして渡した定義から作る（部分をすでに分けて持っている層、rmw の層のため）。そうして渡した部分は、他の部分のフィールドの型にもなれる（`SendGoal_Request` の `pkg/action/Name_Goal goal`）。ファイルから読む `.msg` のフィールドはメッセージだけ。
 - 作った型は覚えておき、同じ名前は 1 度だけ読む。自分を使う型（輪）はエラー。
 - `.msg` の書き方は ROS 2 の文書どおり: `型 名前 [既定値]`、定数は `型 名前=値`（名前は大文字）、`T[N]`・`T[]`・`T[<=N]`、`string<=N`、同じパッケージの型は名前だけ、裸の `Header` は `std_msgs/Header`。既定値の範囲・配列の長さは型を作るときに確かめる。
 - DDS の型: 構造体 `pkg::msg::dds_::Name_`、メンバー ID は 0 から順、`byte` は octet、`char` は uint8（ROS 2 の .msg → .idl の対応）、`T[N]` は配列、`T[]`・`T[<=N]` は sequence、`string<=N` は bound 付きの string。extensibility は appendable（XCDR1 では final と同じ並びになり、ROS 2 の rmw と通じることを examples/ros2 で確かめている）。

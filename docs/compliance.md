@@ -109,7 +109,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 | SPDP（8.5.3） | ✅ | マルチキャスト。ユニキャストだけの初期ピア一覧はない |
 | SEDP（8.5.4） | ✅ | |
 | Writer Liveliness Protocol（8.4.13） | ✅ | |
-| best-effort と reliable の writer・reader（stateful） | ✅ | HEARTBEAT、ACKNACK、GAP。OpenDDS の reader への HEARTBEAT は firstSN を reader の範囲の始めに据え置き、もうない標本を求められたら GAP で答える（OpenDDS が firstSN に比例して遅くなるため、#124、interop/README.md） |
+| best-effort と reliable の writer・reader（stateful） | ✅ | HEARTBEAT、ACKNACK、GAP。reader は writer と組んだときに ACKNACK（final でない、空）を送って HEARTBEAT を求め、最初の HEARTBEAT が来るまで間を倍にしながら 6 回送り直す。Fast DDS の writer には集合の base を 0 にして送る（8.3.5.5 では不正だが、Fast DDS の reader がそう送り、Fast DDS の writer は base 1 には答えないため、#163）。OpenDDS の reader への HEARTBEAT は firstSN を reader の範囲の始めに据え置き、もうない標本を求められたら GAP で答える（OpenDDS が firstSN に比例して遅くなるため、#124、interop/README.md） |
 | DATA_FRAG、HEARTBEAT_FRAG、NACK_FRAG（8.4.14.1） | ✅ | RustDDS の writer には、断片が欠けた標本も NACK_FRAG ではなく ACKNACK で丸ごと求め、標本が届き続けているあいだは届いた最も大きい番号より先を求めない（RustDDS は NACK_FRAG の再送が遅く、まだ送っていない標本も HEARTBEAT で知らせるため、#127） |
 | keyed のトピック、key hash（`PID_KEY_HASH`）、`PID_STATUS_INFO` | ✅ | |
 | `PID_CONTENT_FILTER_PROPERTY`、`PID_RELATED_SAMPLE_IDENTITY`、`PID_TYPE_INFORMATION`、`PID_DATA_REPRESENTATION` など | ✅ | |
