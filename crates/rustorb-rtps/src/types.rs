@@ -482,6 +482,16 @@ impl SequenceNumberSet {
         })
     }
 
+    /// The empty set with base 0, which 8.3.5.5 does not allow but
+    /// Fast DDS readers send in the ACKNACK to a writer just matched,
+    /// and Fast DDS writers want there to answer it with a HEARTBEAT.
+    pub fn empty_at_zero() -> Self {
+        SequenceNumberSet {
+            base: SequenceNumber(0),
+            bitmap: Bitmap::new(0).expect("no bits"),
+        }
+    }
+
     /// The first sequence number the set can hold (`bitmapBase`).
     pub fn base(&self) -> SequenceNumber {
         self.base

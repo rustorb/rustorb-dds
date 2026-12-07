@@ -1046,6 +1046,12 @@ enum Pending {
     Irrelevant(SequenceNumber),
 }
 
+/// How many times, and after how long the first time (twice as long
+/// each time after), a reader asks again a writer it heard nothing from
+/// for a HEARTBEAT: over about 3 s in all.
+const FIRST_ASKS: u32 = 6;
+const FIRST_ASK_DELAY: Duration = Duration::from_millis(50);
+
 #[derive(Debug)]
 struct WriterProxy {
     unicast: Vec<Locator>,
@@ -1059,6 +1065,13 @@ struct WriterProxy {
     available_max: SequenceNumber,
     last_heartbeat: Option<Count>,
     ack_at: Option<Instant>,
+    /// How many ACKNACKs asked for a first HEARTBEAT.
+    asked: u32,
+    /// Whether `ack_at` is for asking again for a first HEARTBEAT.
+    asking: bool,
+    /// The ACKNACKs that ask for a first HEARTBEAT have base 0. See
+    /// [`ReliableReader::ask_from_zero`].
+    from_zero: bool,
     /// Changes of which some fragments are in.
     fragments: Reassembler,
     /// What HEARTBEAT_FRAGs said is available, by sequence number, not
@@ -1317,6 +1330,9 @@ impl ReliableReader {
             available_max: SequenceNumber(0),
             last_heartbeat: None,
             ack_at: Some(now),
+            asked: 0,
+            asking: false,
+            from_zero: false,
             fragments: Reassembler::new(self.config.reassembly, Keep::Lowest),
             heartbeat_frags: BTreeMap::new(),
             last_heartbeat_frag: None,
@@ -1327,6 +1343,20 @@ impl ReliableReader {
         });
         p.unicast = unicast;
         p.multicast = multicast;
+    }
+
+    /// Has the ACKNACKs that ask `writer` for its first HEARTBEAT
+    /// (see [`Self::add_writer`]) carry an empty set with base 0 and
+    /// not 1.
+    ///
+    /// For Fast DDS writers (2.14 and 3.6 at least). Seen on the wire,
+    /// they answer such an ACKNACK of a Fast DDS reader with a HEARTBEAT
+    /// at once, but not one with base 1: what a TRANSIENT_LOCAL writer
+    /// had then came only after its periodic HEARTBEAT (3 s).
+    pub fn ask_from_zero(&mut self, writer: &Guid) {
+        if let Some(p) = self.writers.get_mut(writer) {
+            p.from_zero = true;
+        }
     }
 
     /// Has the reader ask `writer` for a change of which some fragments
@@ -1450,6 +1480,9 @@ impl ReliableReader {
             return out;
         }
         p.last_heartbeat = Some(h.count);
+        if std::mem::take(&mut p.asking) {
+            p.ack_at = None;
+        }
         p.flowed = std::mem::take(&mut p.flowing);
         p.mark_irrelevant(p.next_expected, SequenceNumber(h.first_sn.0 - 1));
         p.available_max = p.available_max.max(h.last_sn);
@@ -1480,7 +1513,7 @@ impl ReliableReader {
         }
         let last = p.heartbeat_frags.entry(sn).or_insert(h.last_fragment_num);
         *last = (*last).max(h.last_fragment_num);
-        if p.ack_at.is_none() {
+        if p.ack_at.is_none() || std::mem::take(&mut p.asking) {
             p.ack_at = Some(now + self.config.heartbeat_response_delay);
         }
     }
@@ -1497,6 +1530,11 @@ impl ReliableReader {
                 continue;
             }
             p.ack_at = None;
+            let again = std::mem::take(&mut p.asking);
+            if again && !(p.last_heartbeat.is_none() && p.next_expected == SequenceNumber(1)) {
+                // Something came meanwhile: its HEARTBEAT will follow.
+                continue;
+            }
             let missing = p.missing();
             let base = p.next_expected;
             let num_bits = missing.last().map_or(0, |m| (m.0 - base.0 + 1) as u32);
@@ -1510,6 +1548,20 @@ impl ReliableReader {
             // before it was matched here (and so was dropped) is then
             // asked for at once, not at its next periodic HEARTBEAT.
             let first = p.last_heartbeat.is_none() && p.next_expected == SequenceNumber(1);
+            // The writer may not have matched this reader yet, and then
+            // drops the ACKNACK: ask again, less and less often, until
+            // its HEARTBEAT comes (after FIRST_ASKS times its periodic
+            // HEARTBEAT is waited for).
+            if first && (again || p.asked == 0) && p.asked < FIRST_ASKS {
+                p.ack_at = Some(now + FIRST_ASK_DELAY * (1 << p.asked));
+                p.asked += 1;
+                p.asking = true;
+            }
+            let set = if first && p.from_zero {
+                SequenceNumberSet::empty_at_zero()
+            } else {
+                set
+            };
             let a = Submessage::AckNack(AckNack {
                 final_flag: missing.is_empty() && !first,
                 reader_id: self.guid.entity_id,
@@ -1575,6 +1627,7 @@ impl ReliableReader {
         for p in self.writers.values_mut() {
             if p.next_expected > SequenceNumber(1) || !p.pending.is_empty() {
                 p.ack_at = Some(now);
+                p.asking = false;
             }
         }
         self.poll(now)
@@ -1592,6 +1645,67 @@ mod tests {
     use super::*;
     use crate::submessage::PayloadKind;
     use crate::types::entity_kind;
+
+    #[test]
+    fn a_reader_asks_again_for_a_first_heartbeat() {
+        let t = Instant::now();
+        let mut r = ReliableReader::new(rguid(2), VendorId::UNKNOWN, ReaderConfig::default());
+        r.add_writer(wguid(), loc(1), vec![], t);
+        let asks =
+            |out: &[Outgoing]| matches!(&subs(out)[..], [Submessage::AckNack(a)] if !a.final_flag);
+        assert!(asks(&r.poll(t)));
+        // Nothing came (the writer had not matched the reader): again
+        // after 50 ms, then after 100 ms more.
+        assert!(r.poll(t + Duration::from_millis(49)).is_empty());
+        assert!(asks(&r.poll(t + Duration::from_millis(50))));
+        assert!(r.poll(t + Duration::from_millis(149)).is_empty());
+        assert!(asks(&r.poll(t + Duration::from_millis(150))));
+        // The HEARTBEAT came: answered once, and not asked for again.
+        let h = Heartbeat {
+            final_flag: true,
+            liveliness_flag: false,
+            reader_id: rguid(2).entity_id,
+            writer_id: wguid().entity_id,
+            first_sn: SequenceNumber(1),
+            last_sn: SequenceNumber(0),
+            count: Count(1),
+            group_info: None,
+        };
+        r.handle_heartbeat(wguid(), &h, t + Duration::from_millis(160));
+        assert!(r.poll(t + Duration::from_secs(10)).is_empty());
+        assert_eq!(r.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_first_heartbeat_is_asked_for_from_zero_when_told() {
+        let t = Instant::now();
+        let mut r = ReliableReader::new(rguid(2), VendorId::UNKNOWN, ReaderConfig::default());
+        r.add_writer(wguid(), loc(1), vec![], t);
+        r.ask_from_zero(&wguid());
+        // On the wire (decoding gives base 1 for an empty set with base
+        // 0): the low part of the base, after the header (20 octets),
+        // INFO_DST (16), the header of ACKNACK (4), the two entity ids
+        // and the high part.
+        let base = |out: &[Outgoing]| {
+            assert!(matches!(&subs(out)[..], [Submessage::AckNack(a)] if !a.final_flag));
+            u32::from_le_bytes(out[0].bytes[52..56].try_into().unwrap())
+        };
+        assert_eq!(base(&r.poll(t)), 0);
+        assert_eq!(base(&r.poll(t + Duration::from_millis(50))), 0);
+        // Once the writer said what it has, the ACKNACKs are as ever.
+        let h = Heartbeat {
+            final_flag: false,
+            liveliness_flag: false,
+            reader_id: rguid(2).entity_id,
+            writer_id: wguid().entity_id,
+            first_sn: SequenceNumber(1),
+            last_sn: SequenceNumber(2),
+            count: Count(1),
+            group_info: None,
+        };
+        r.handle_heartbeat(wguid(), &h, t + Duration::from_millis(60));
+        assert_eq!(base(&r.poll(t + Duration::from_millis(60))), 1);
+    }
 
     fn wguid() -> Guid {
         Guid::new(
@@ -1688,6 +1802,9 @@ mod tests {
                 available_max: SequenceNumber(start + next(400) as i64 - 20),
                 last_heartbeat: None,
                 ack_at: None,
+                asked: 0,
+                asking: false,
+                from_zero: false,
                 fragments: Reassembler::new(ReassemblyLimits::default(), Keep::Lowest),
                 heartbeat_frags: BTreeMap::new(),
                 last_heartbeat_frag: None,

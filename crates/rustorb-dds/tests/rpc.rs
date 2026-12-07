@@ -108,6 +108,37 @@ fn requesters_get_only_their_replies() {
 }
 
 #[test]
+fn requests_and_replies_tell_when_they_were_written() {
+    let p = participant(89);
+    let q = participant(89);
+    let config = RpcConfig::with_topics("rq/whenRequest", "rr/whenReply");
+    let replier = Replier::<Shape, Shape>::with_config(&p, &config).unwrap();
+    let requester = Requester::<Shape, Shape>::with_config(&q, &config).unwrap();
+    assert!(requester.wait_for_service(WAIT));
+    let before = rustorb_dds::Time::now();
+    let id = requester.send_request(&shape(1, 1)).unwrap();
+    let requests = replier.receive_requests(WAIT).unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].source_timestamp.is_some_and(|t| t >= before));
+    // Its requester's reply reader is matched: nothing is held back.
+    assert!(!replier.holds_requests());
+    replier.send_reply(&shape(1, 2), &requests[0].id).unwrap();
+    let mut replies = Vec::new();
+    for _ in 0..500 {
+        replies = requester.take_all_replies_with_time().unwrap();
+        if !replies.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(replies.len(), 1);
+    let (answered, reply, written) = &replies[0];
+    assert_eq!(*answered, id);
+    assert_eq!(reply.index, 2);
+    assert!(written.is_some_and(|t| t >= before));
+}
+
+#[test]
 fn request_waits_for_the_reply() {
     let p = participant(83);
     let replier = Replier::<Shape, Shape>::new(&p, "Echo").unwrap();

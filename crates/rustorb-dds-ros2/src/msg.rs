@@ -17,7 +17,7 @@
 //! A `.srv` file is a request and a response, separated by a line `---`.
 //! A bare `Header` is `std_msgs/Header`, as in ROS 1.
 
-use crate::names::{InterfaceKind, TypeName, validate_package_name, validate_type_base_name};
+use crate::names::{TypeName, validate_package_name, validate_type_base_name};
 use crate::{Error, Result};
 
 /// A primitive type of the interface languages.
@@ -249,13 +249,6 @@ pub fn parse_type(s: &str, package: &str) -> Result<TypeSpec> {
         validate_type_base_name(base)?;
         BaseSpec::Message(TypeName::message(package, base)?)
     };
-    if let BaseSpec::Message(t) = &base
-        && t.kind != InterfaceKind::Message
-    {
-        return Err(Error::Parse(format!(
-            "type {s:?}: a field can only be a message"
-        )));
-    }
     Ok(TypeSpec { base, array })
 }
 

@@ -330,6 +330,18 @@ impl TypeLibrary {
         self.resolve(&name, &mut Vec::new())
     }
 
+    /// A message type that is part of a service or an action
+    /// (`pkg/srv/Name_Request`, `pkg/action/Name_Feedback`), from its
+    /// definition as a message given with [`add_text`](Self::add_text)
+    /// under that name: for a layer that has the parts already taken
+    /// apart (the type support of ROS 2). A name of a message
+    /// (`pkg/msg/Name`) is as with [`message`](Self::message). Such a
+    /// part can also be the type of a field of another
+    /// (`pkg/action/Name_Goal` in `pkg/action/Name_SendGoal_Request`).
+    pub fn part(&self, name: &str) -> Result<MessageType> {
+        self.resolve(&TypeName::parse(name)?, &mut Vec::new())
+    }
+
     /// The service type `name` (`pkg/srv/Name`).
     pub fn service(&self, name: &str) -> Result<ServiceType> {
         let name = TypeName::parse(name)?;
@@ -414,7 +426,18 @@ impl TypeLibrary {
                     wide: *wide,
                     bound: *bound,
                 },
-                BaseSpec::Message(n) => BaseType::Message(self.resolve(n, stack)?),
+                BaseSpec::Message(n) => {
+                    // A part of a service or an action
+                    // (`pkg/action/Name_Goal`) is a field only where its
+                    // definition was given as a message (`add_text`):
+                    // the files have none.
+                    if n.kind != InterfaceKind::Message && !self.texts.contains_key(n) {
+                        return Err(at(Error::Parse(format!(
+                            "type \"{n}\": a field can only be a message"
+                        ))));
+                    }
+                    BaseType::Message(self.resolve(n, stack)?)
+                }
             };
             let ty = FieldType {
                 base,

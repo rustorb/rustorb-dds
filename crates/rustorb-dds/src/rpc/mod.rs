@@ -58,7 +58,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use rustorb_rtps::{EntityId, Guid, GuidPrefix, SampleIdentity, SequenceNumber, VendorId};
+use rustorb_rtps::{EntityId, Guid, GuidPrefix, SampleIdentity, SequenceNumber, Time, VendorId};
 use rustorb_typesupport::TopicType;
 use rustorb_xtypes::types::DescribeType;
 
@@ -426,14 +426,18 @@ fn wait_until<R>(timeout: Duration, mut f: impl FnMut() -> Option<R>) -> Option<
     }
 }
 
+/// The replies a [`Requester`] holds: by the request they answer, each
+/// with its source timestamp.
+type Replies<Rep> = HashMap<SampleIdentity, Vec<(Rep, Option<Time>)>>;
+
 /// The client side of a service: sends requests of type `Req` and gets
 /// the replies of type `Rep` to them (DDS-RPC 1.0, 7.8.1).
 pub struct Requester<Req, Rep> {
     writer: DataWriter<Req>,
     reader: DataReader<Rep>,
     /// Replies taken from the reader and not yet given out, by the
-    /// request they answer.
-    replies: Mutex<HashMap<SampleIdentity, Vec<Rep>>>,
+    /// request they answer, each with its source timestamp.
+    replies: Mutex<Replies<Rep>>,
     /// The client id of the in-payload header.
     client_id: [u8; 8],
     /// The last sequence number of the in-payload header, and the
@@ -660,7 +664,7 @@ impl<Req, Rep> Requester<Req, Rep> {
 
     /// Moves the replies to this requester's requests from the reader to
     /// `replies`; drops those to others.
-    fn collect(&self) -> Result<std::sync::MutexGuard<'_, HashMap<SampleIdentity, Vec<Rep>>>> {
+    fn collect(&self) -> Result<std::sync::MutexGuard<'_, Replies<Rep>>> {
         let mut replies = self.replies.lock().map_err(|_| Error::PreconditionNotMet)?;
         for (data, info, header) in take_with_headers(&self.reader) {
             let id = match header {
@@ -685,7 +689,10 @@ impl<Req, Rep> Requester<Req, Rep> {
                 id.writer_guid = self.writer.guid;
             }
             if id.writer_guid == self.writer.guid {
-                replies.entry(id).or_default().push(data);
+                replies
+                    .entry(id)
+                    .or_default()
+                    .push((data, info.source_timestamp));
             }
         }
         Ok(replies)
@@ -693,18 +700,35 @@ impl<Req, Rep> Requester<Req, Rep> {
 
     /// Takes the replies come so far to the request `request`.
     pub fn take_replies(&self, request: &SampleIdentity) -> Result<Vec<Rep>> {
-        Ok(self.collect()?.remove(request).unwrap_or_default())
+        Ok(self
+            .collect()?
+            .remove(request)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect())
     }
 
     /// Takes the replies come so far to any request of this requester,
     /// with the request each answers.
     pub fn take_all_replies(&self) -> Result<Vec<(SampleIdentity, Rep)>> {
+        Ok(self
+            .take_all_replies_with_time()?
+            .into_iter()
+            .map(|(id, r, _)| (id, r))
+            .collect())
+    }
+
+    /// As [`take_all_replies`](Self::take_all_replies), each reply with
+    /// the time its writer gave it (its source timestamp), when it gave
+    /// one.
+    pub fn take_all_replies_with_time(&self) -> Result<Vec<(SampleIdentity, Rep, Option<Time>)>> {
         let mut replies = self.collect()?;
-        let mut all: Vec<(SampleIdentity, Rep)> = replies
+        let mut all: Vec<(SampleIdentity, Rep, Option<Time>)> = replies
             .drain()
-            .flat_map(|(id, v)| v.into_iter().map(move |r| (id, r)))
+            .flat_map(|(id, v)| v.into_iter().map(move |(r, t)| (id, r, t)))
             .collect();
-        all.sort_by_key(|(id, _)| id.sequence_number);
+        all.sort_by_key(|(id, _, _)| id.sequence_number);
         Ok(all)
     }
 
@@ -714,7 +738,7 @@ impl<Req, Rep> Requester<Req, Rep> {
         wait_until(timeout, || match self.collect() {
             Ok(mut replies) => {
                 let v = replies.get_mut(request)?;
-                let r = v.remove(0);
+                let (r, _) = v.remove(0);
                 if v.is_empty() {
                     replies.remove(request);
                 }
@@ -743,6 +767,9 @@ pub struct Request<Req> {
     pub id: SampleIdentity,
     /// The writer of the request.
     pub writer: Guid,
+    /// The time its writer gave it (its source timestamp), when it gave
+    /// one.
+    pub source_timestamp: Option<Time>,
 }
 
 /// The service side: takes requests of type `Req` and answers each with
@@ -898,6 +925,7 @@ impl<Req, Rep> Replier<Req, Rep> {
                     data,
                     id: h.request_id.into(),
                     writer: info.writer,
+                    source_timestamp: info.source_timestamp,
                 });
                 continue;
             }
@@ -919,6 +947,7 @@ impl<Req, Rep> Replier<Req, Rep> {
                 data,
                 id,
                 writer: info.writer,
+                source_timestamp: info.source_timestamp,
             });
         }
         let mut ready = Vec::new();
@@ -931,6 +960,16 @@ impl<Req, Rep> Replier<Req, Rep> {
             }
         }
         Ok(ready)
+    }
+
+    /// Whether requests are held back: taken from the reader by
+    /// [`take_requests`](Self::take_requests) and not given out, their
+    /// requester's reply reader not being matched yet. They are given
+    /// out by a later `take_requests`, and nothing tells when: a program
+    /// that waits on the reader looks again after a while when this is
+    /// true.
+    pub fn holds_requests(&self) -> bool {
+        self.held.lock().is_ok_and(|h| !h.is_empty())
     }
 
     /// Waits for requests and takes them; an empty list when `timeout`

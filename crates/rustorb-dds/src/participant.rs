@@ -790,6 +790,7 @@ const OPENDDS: VendorId = VendorId([0x01, 0x03]);
 
 /// The vendor id that RustDDS sends.
 const RUSTDDS: VendorId = VendorId([0x01, 0x12]);
+const EPROSIMA: VendorId = VendorId([0x01, 0x0f]);
 
 /// Whether a participant of this vendor protects the payload of each
 /// DATA_FRAG on its own rather than the whole sample before it is split,
@@ -2847,6 +2848,15 @@ fn apply_sedp_events(inner: &mut Inner, events: Vec<SedpEvent>, now: Instant) {
                             d.multicast_locators.clone(),
                             now,
                         );
+                        // Fast DDS answers the first ACKNACK only with
+                        // base 0.
+                        if inner
+                            .spdp
+                            .participant(&remote.prefix)
+                            .is_some_and(|p| p.vendor_id == EPROSIMA)
+                        {
+                            rtps.ask_from_zero(&remote);
+                        }
                         // RustDDS repairs fragments slowly (#127).
                         if inner
                             .spdp
