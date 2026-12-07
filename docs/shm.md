@@ -56,6 +56,27 @@ for s in reader.take_loaned() {      // Sample<ReadLoan<Frame>>
 - keyed な型では、受け手は `get_key_value` などのため各 instance の最後の値を copy して持つ（keyless なら copy しない）。
 - 共有メモリを使わないとき（feature `shm` なし、`ParticipantConfig::shared_memory = false`）や DDS Security を使うときは、`loan_sample` はヒープの標本を返し、`write_loaned` は `write` と同じ。`take_loaned` は直列化された標本を復元して返す（`is_shared()` が false）。
 
+### 直列化済みの標本の貸し出し（#170）
+
+raw topic（`RawSample`、直列化を自分でする層のための topic）にも貸し出しがある。ROS 2 の rmw のように、型を実行時にしか知らず、大きさの決まったメッセージのメモリ上の並びが直列化した形と同じになる層が使う。
+
+```rust
+let mut p = writer.loan_raw(4 + size)?;   // RawWriteLoan: encapsulation の 4 octet と値
+p[..4].copy_from_slice(&[0, 1, 0, 0]);
+// p[4..] は 8 に整列している。ここに値を直接作る。
+writer.write_raw_loaned(p)?;
+
+for s in reader.take_raw_loaned() {       // Sample<RawReadLoan>
+    if let Some(p) = s.data {
+        // p[4..] も 8 に整列している。is_shared() なら書き手の slot の上。
+    }
+}
+```
+
+- slot を使う条件、参照で送る条件、slot を返す時期は `loan_sample` と同じ。slot が使えないときはヒープの上に貸し出し、書き込みで copy する。
+- 並びが直列化した形と同じかどうかは呼び出す側が確かめる（rustorb-dds は header がその書き手のデータ表現のものかだけを見る）。
+- `take_raw_loaned` は、書き手の pool にある標本（`loan_raw` で貸し出したもの、参照で届いた大きな標本）をその場で読む。ほかは整列した copy を返す。
+
 ### 性能
 
 同じプロセスの 2 参加者（共有メモリ）で、1 標本を書いて相手が take するまでの時間（`cargo test --release -p rustorb-dds --test loan -- --ignored --nocapture`、4 vCPU の Xeon 2.1 GHz、reliable、KEEP_LAST 8）:

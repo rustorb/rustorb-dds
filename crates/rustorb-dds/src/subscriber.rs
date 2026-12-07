@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::instance::Payload;
 use crate::instance::{InstanceHandle, SampleInfo, Selected, StateFilter};
 use crate::listener::{DataReaderListener, SubscriberEntity, SubscriberListener};
-use crate::loan::{PlainType, ReadLoan};
+use crate::loan::{PlainType, RawReadLoan, ReadLoan};
 use crate::participant::{ReaderEvent, ReaderListener, ReaderState, Shared, release_held};
 use crate::qos::{DataReaderQos, SubscriberQos, TypeConsistency, duration_to_rtps};
 use crate::status::{
@@ -646,6 +646,37 @@ impl<T> DataReader<T> {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+impl DataReader<crate::RawSample> {
+    /// Removes and returns the samples received, in the order they
+    /// arrived, as their payloads, without copying those that are in the
+    /// shared memory of a writer of this host (loaned with
+    /// [`DataWriter::loan_raw`](crate::DataWriter::loan_raw), or large):
+    /// their slot stays held until the [`RawReadLoan`] is dropped. Other
+    /// payloads are copied. The value of each is aligned to 8.
+    pub fn take_raw_loaned(&self) -> Vec<Sample<RawReadLoan>> {
+        self.take_raw_loaned_max(usize::MAX)
+    }
+
+    /// Like [`Self::take_raw_loaned`], at most `max` samples.
+    pub fn take_raw_loaned_max(&self, max: usize) -> Vec<Sample<RawReadLoan>> {
+        self.select_raw(StateFilter::ANY, None, true, max)
+            .into_iter()
+            .map(|(payload, info)| {
+                let data = payload.map(|p| {
+                    #[cfg(feature = "shm")]
+                    if let Payload::Loaned(l) = &p
+                        && let Some(r) = RawReadLoan::shared(l)
+                    {
+                        return r;
+                    }
+                    RawReadLoan::owned(&p)
+                });
+                Sample { data, info }
+            })
+            .collect()
     }
 }
 
