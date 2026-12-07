@@ -113,6 +113,60 @@ fn filters_samples_between_participants() {
 }
 
 #[test]
+fn a_reader_changes_its_filter() {
+    let (a, b) = (participant(66), participant(66));
+    a.register_type::<Shape>().unwrap();
+    b.register_type::<Shape>().unwrap();
+    let topic_a = a.create_topic::<Shape>("Shapes").unwrap();
+    let topic_b = b.create_topic::<Shape>("Shapes").unwrap();
+    let writer = a
+        .create_publisher()
+        .unwrap()
+        .create_datawriter_with_qos(&topic_a, reliable_writer())
+        .unwrap();
+    let reader = b
+        .create_subscriber()
+        .unwrap()
+        .create_datareader_with_qos(&topic_b, reliable_reader())
+        .unwrap();
+    assert!(reader.wait_for_publications(1, WAIT));
+    assert_eq!(reader.content_filter().unwrap(), None);
+
+    // Not a valid expression for the type: nothing changes.
+    assert!(
+        reader
+            .set_content_filter(Some(("nothing > 1", &[])))
+            .is_err()
+    );
+    assert_eq!(reader.content_filter().unwrap(), None);
+
+    reader
+        .set_content_filter(Some(("index >= %0", &["8".into()])))
+        .unwrap();
+    assert_eq!(
+        reader.content_filter().unwrap(),
+        Some(("index >= %0".to_string(), vec!["8".to_string()]))
+    );
+    for index in 0..10 {
+        writer.write(&shape(index % 3, index)).unwrap();
+    }
+    assert_eq!(ids(&take_n(&reader, 2)), vec![(2, 8), (0, 9)]);
+
+    reader.set_content_filter(Some(("index < 2", &[]))).unwrap();
+    for index in 0..10 {
+        writer.write(&shape(index % 3, index)).unwrap();
+    }
+    assert_eq!(ids(&take_n(&reader, 2)), vec![(0, 0), (1, 1)]);
+
+    reader.set_content_filter(None).unwrap();
+    assert_eq!(reader.content_filter().unwrap(), None);
+    for index in 0..3 {
+        writer.write(&shape(index, index)).unwrap();
+    }
+    assert_eq!(take_n(&reader, 3).len(), 3);
+}
+
+#[test]
 fn filters_samples_of_local_writers() {
     let p = participant(62);
     p.register_type::<Shape>().unwrap();

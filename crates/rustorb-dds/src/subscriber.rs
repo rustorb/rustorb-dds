@@ -235,6 +235,33 @@ fn decode<T>(samples: &dyn SampleType<T>, (payload, info): Selected) -> Option<S
 }
 
 impl<T> DataReader<T> {
+    /// Gives this reader a content filter, another one, or none
+    /// (`None`), whatever topic it was made of: from now on it gets only
+    /// the samples that pass `expression` (DDS 1.4, Annex B; see
+    /// [`ContentFilter`](crate::ContentFilter)) with `parameters` for its
+    /// `%n`, and announces so. Samples it already holds stay. Not in
+    /// DDS, where the expression of a
+    /// [`ContentFilteredTopic`](crate::ContentFilteredTopic) is fixed:
+    /// for readers whose filter is decided after they are made, as
+    /// those of ROS 2 subscriptions. The parameters of the content
+    /// filtered topic the reader was made of, if any, no longer say what
+    /// this reader filters with.
+    ///
+    /// The type must be registered, as for
+    /// [`create_contentfilteredtopic`](crate::DomainParticipant::create_contentfilteredtopic),
+    /// or this fails with [`Error::PreconditionNotMet`]; an expression
+    /// that is not valid for the type fails with [`Error::Dynamic`], and
+    /// the reader keeps the filter it had.
+    pub fn set_content_filter(&self, filter: Option<(&str, &[String])>) -> Result<()> {
+        self.shared.set_reader_filter(&self.guid, filter)
+    }
+
+    /// The filter expression and the expression parameters this reader
+    /// filters with, or `None` when it gets every sample.
+    pub fn content_filter(&self) -> Result<Option<(String, Vec<String>)>> {
+        self.shared.reader_filter(&self.guid)
+    }
+
     /// The reader's GUID.
     pub fn guid(&self) -> Guid {
         self.guid

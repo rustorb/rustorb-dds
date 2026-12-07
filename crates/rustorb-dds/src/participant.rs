@@ -2243,6 +2243,63 @@ impl Shared {
         Ok(())
     }
 
+    /// Gives the reader `guid` another content filter, or none, and
+    /// announces it. See
+    /// [`DataReader::set_content_filter`](crate::DataReader::set_content_filter).
+    pub(crate) fn set_reader_filter(
+        &self,
+        guid: &Guid,
+        filter: Option<(&str, &[String])>,
+    ) -> Result<()> {
+        {
+            let mut g = self.lock()?;
+            let inner = &mut *g;
+            let now = Instant::now();
+            let r = inner.readers.get(guid).ok_or(Error::AlreadyDeleted)?;
+            let new = match filter {
+                None => None,
+                Some((expression, parameters)) => {
+                    let ty = inner
+                        .dynamic_types
+                        .get(&r.data.type_name)
+                        .ok_or(Error::PreconditionNotMet)?;
+                    let f = ContentFilter::new(ty, expression, parameters)?;
+                    let name = match &r.data.content_filter {
+                        Some(c) => c.content_filtered_topic_name.clone(),
+                        None => format!("{}_filtered", r.data.topic_name),
+                    };
+                    let property = rustorb_rtps::sedp::ContentFilterProperty {
+                        content_filtered_topic_name: name,
+                        related_topic_name: r.data.topic_name.clone(),
+                        filter_class_name: rustorb_xtypes::dynamic::filter::DDSSQL.to_owned(),
+                        filter_expression: expression.to_owned(),
+                        expression_parameters: parameters.to_vec(),
+                    };
+                    Some((f, property))
+                }
+            };
+            let r = inner.readers.get_mut(guid).ok_or(Error::AlreadyDeleted)?;
+            let (f, property) = new.unzip();
+            r.filter = f;
+            r.data.content_filter = property;
+            let data = r.data.clone();
+            let events = inner.sedp_add_reader(data);
+            apply_sedp_events(inner, events, now);
+        }
+        self.flush();
+        Ok(())
+    }
+
+    /// The filter expression and the expression parameters of the
+    /// reader `guid`, when it filters.
+    pub(crate) fn reader_filter(&self, guid: &Guid) -> Result<Option<(String, Vec<String>)>> {
+        let g = self.lock()?;
+        let r = g.readers.get(guid).ok_or(Error::AlreadyDeleted)?;
+        Ok(r.filter
+            .as_ref()
+            .map(|f| (f.expression().to_owned(), f.parameters().to_vec())))
+    }
+
     /// Deletes a local writer. Deleting a writer unregisters its
     /// instances (DDS 1.4, 2.2.3.21), disposing them too when
     /// `autodispose_unregistered_instances` is set; then its readers lose

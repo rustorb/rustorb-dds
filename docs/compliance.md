@@ -34,7 +34,7 @@ DCPS の API は Rust の `rustorb-dds` にあり、C ABI（[c-abi.md](c-abi.md)
 |---|---|---|
 | DomainParticipant の作成、publisher・subscriber・topic・writer・reader の作成 | ✅ | 削除は Rust では drop、C++ は最後の参照、Java は `close()` |
 | Topic、型の登録（`TypeSupport`） | ✅ | 型は rustorb の `rustorb-typesupport` のトレイトか DynamicType |
-| ContentFilteredTopic（2.2.2.3.3、Annex B のフィルタ式） | ✅ | 全言語。SEDP で `PID_CONTENT_FILTER_PROPERTY` を告知。フィルタは reader 側で行う（#56） |
+| ContentFilteredTopic（2.2.2.3.3、Annex B のフィルタ式） | ✅ | 全言語。SEDP で `PID_CONTENT_FILTER_PROPERTY` を告知。フィルタは reader 側で行う（#56）。`float` のメンバーは単精度で比べる。Rust では reader のフィルタを後から付け替えられる（`DataReader::set_content_filter`、DDS にはない。#165） |
 | MultiTopic | ❌ | |
 | QueryCondition | ❌ | ReadCondition はある |
 | `find_topic`、`lookup_topicdescription` | ❌ | Java の `lookupTopicDescription` は同じ参加者のトピックだけ |

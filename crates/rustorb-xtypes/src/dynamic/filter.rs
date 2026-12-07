@@ -568,6 +568,8 @@ fn field_value<'a>(data: &'a DynamicData, steps: &[Step]) -> Option<&'a DynamicD
 enum Atom {
     Int(i128),
     Float(f64),
+    /// A value of a `float` member: compared in single precision.
+    Single(f32),
     Bool(bool),
     Char(char),
     Text(String),
@@ -586,7 +588,7 @@ fn atom_of(d: &DynamicData) -> Option<Atom> {
         Value::Int64(x) => Atom::Int(i128::from(*x)),
         Value::Uint64(x) => Atom::Int(i128::from(*x)),
         Value::Bitmask(x) => Atom::Int(i128::from(*x)),
-        Value::Float32(x) => Atom::Float(f64::from(*x)),
+        Value::Float32(x) => Atom::Single(*x),
         Value::Float64(x) => Atom::Float(*x),
         Value::Float128(x) => Atom::Float(x.to_f64()),
         Value::Char8(c) | Value::Char16(c) => Atom::Char(*c),
@@ -623,12 +625,14 @@ fn enum_value(e: &EnumType, name: &str) -> Option<i32> {
 enum Num {
     Int(i128),
     Float(f64),
+    Single(f32),
 }
 
 fn as_num(a: &Atom, other: &Atom) -> Option<Num> {
     Some(match a {
         Atom::Int(v) => Num::Int(*v),
         Atom::Float(v) => Num::Float(*v),
+        Atom::Single(v) => Num::Single(*v),
         Atom::Bool(b) => Num::Int(i128::from(*b)),
         Atom::Char(c) => Num::Int(i128::from(u32::from(*c))),
         Atom::Enum(v, _) => Num::Int(i128::from(*v)),
@@ -657,6 +661,14 @@ fn compare(a: &Atom, b: &Atom) -> Option<Ordering> {
         (Num::Int(x), Num::Float(y)) => (x as f64).partial_cmp(&y),
         (Num::Float(x), Num::Int(y)) => x.partial_cmp(&(y as f64)),
         (Num::Float(x), Num::Float(y)) => x.partial_cmp(&y),
+        // A `float` against a number that has more digits than it can
+        // hold, as the literal 1.23456: that number as a `float`, or
+        // `f = 1.23456` would be true of no sample.
+        (Num::Single(x), Num::Single(y)) => x.partial_cmp(&y),
+        (Num::Single(x), Num::Float(y)) => x.partial_cmp(&(y as f32)),
+        (Num::Float(x), Num::Single(y)) => (x as f32).partial_cmp(&y),
+        (Num::Single(x), Num::Int(y)) => f64::from(x).partial_cmp(&(y as f64)),
+        (Num::Int(x), Num::Single(y)) => (x as f64).partial_cmp(&f64::from(y)),
     }
 }
 
@@ -975,6 +987,25 @@ mod tests {
         ContentFilter::new(&shape_type(), expr, &params)
             .unwrap()
             .evaluate(d)
+    }
+
+    #[test]
+    fn a_float_is_compared_in_single_precision() {
+        let ty = DynamicType::new(Type::Struct(Arc::new(StructType {
+            name: "Reading".into(),
+            members: vec![member("value", 0, Type::Primitive(Primitive::Float32))],
+            ..StructType::default()
+        })));
+        let mut d = super::super::DynamicDataFactory::create_data(&ty);
+        d.set_float32_value(0, 1.23456).unwrap();
+        let passes = |expr: &str, params: &[String]| {
+            ContentFilter::new(&ty, expr, params).unwrap().evaluate(&d)
+        };
+        assert!(passes("value = 1.23456", &[]));
+        assert!(passes("value=%0", &["1.23456".into()]));
+        assert!(!passes("value = 1.23", &[]));
+        assert!(passes("value > 1.23 AND value < 1.24", &[]));
+        assert!(passes("value > 1", &[]));
     }
 
     #[test]
