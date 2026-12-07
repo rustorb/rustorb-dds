@@ -10,6 +10,11 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- `DataReader::set_content_filter` gives a reader a content filter,
+  another one, or none after it was made, and `DataReader::content_filter`
+  tells it (#165): for the subscriptions of ROS 2, whose filter can be set
+  and removed at any time. Not in DDS, where the expression of a
+  ContentFilteredTopic is fixed.
 - For the services of an rmw layer (#163): `rpc::Request` has
   `source_timestamp`, `Requester::take_all_replies_with_time` gives each
   reply with its source timestamp, and `Replier::holds_requests` says
@@ -71,6 +76,8 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Fixed
 
+- Content filters compare a `float` member in single precision: `f =
+  1.23456` was true of no sample, as no `float` is that `double` (#165).
 - The first data of a TRANSIENT_LOCAL Fast DDS writer came only after
   its periodic HEARTBEAT, 3 s (#163): a ROS 2 node of rustorb-dds saw the
   nodes of rmw_fastrtps_cpp that late. Fast DDS writers answer the
