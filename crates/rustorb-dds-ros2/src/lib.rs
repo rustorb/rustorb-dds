@@ -54,7 +54,7 @@ pub mod value;
 
 use std::fmt;
 
-pub use graph::{Graph, GraphEndpoint, GraphNode};
+pub use graph::{EndpointQos, Graph, GraphEndpoint, GraphHistory, GraphNode};
 pub use library::{MessageType, ServiceType, TypeLibrary};
 pub use node::{Node, RosParticipant, RosPublisher, RosSubscription};
 pub use qos::QosProfile;

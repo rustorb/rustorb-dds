@@ -3066,6 +3066,14 @@ pub struct DiscoveredEndpoint {
     /// USER_DATA: octets for the application (ROS 2 puts
     /// `typehash=...;` there).
     pub user_data: Vec<u8>,
+    /// The period of DEADLINE; `None` is infinite.
+    pub deadline: Option<Duration>,
+    /// The duration of LIFESPAN (of a writer); `None` is infinite.
+    pub lifespan: Option<Duration>,
+    /// The kind of LIVELINESS.
+    pub liveliness: LivelinessKind,
+    /// The lease duration of LIVELINESS; `None` is infinite.
+    pub liveliness_lease: Option<Duration>,
 }
 
 impl From<&EndpointData> for DiscoveredEndpoint {
@@ -3078,6 +3086,10 @@ impl From<&EndpointData> for DiscoveredEndpoint {
             reliability: d.reliability.kind,
             durability: d.durability,
             user_data: d.user_data.clone(),
+            deadline: d.deadline.to_std(),
+            lifespan: d.lifespan.to_std(),
+            liveliness: d.liveliness.kind,
+            liveliness_lease: d.liveliness.lease_duration.to_std(),
         }
     }
 }
@@ -3649,6 +3661,14 @@ impl DomainParticipant {
         let mut v: Vec<GuidPrefix> = g.spdp.participants().map(|p| p.guid_prefix).collect();
         v.sort();
         v
+    }
+
+    /// The USER_DATA that the discovered participant `prefix` announced
+    /// (ROS 2 puts `enclave=...;` there). `None` when no such participant
+    /// is known.
+    pub fn discovered_participant_user_data(&self, prefix: &GuidPrefix) -> Option<Vec<u8>> {
+        let g = self.shared.lock_any();
+        g.spdp.participant(prefix).map(|p| p.user_data.clone())
     }
 
     /// The writers of other participants discovered (with SEDP), with

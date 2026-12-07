@@ -15,8 +15,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustorb_dds::{DurabilityKind, ReliabilityKind};
+use std::time::Duration;
 
+use rustorb_dds::{DurabilityKind, LivelinessKind, ReliabilityKind};
+
+use crate::QosProfile;
 use crate::names::{DdsTopic, InterfaceKind, TypeName, topic_from_dds};
 use crate::user_data::UserData;
 
@@ -33,8 +36,71 @@ pub struct GraphNode {
     pub name: String,
     /// The GID of its participant.
     pub participant_gid: [u8; 16],
+    /// The security enclave of its participant (`/` without security),
+    /// from the `enclave=...;` of the participant's USER_DATA. Empty when
+    /// the participant did not say.
+    pub enclave: String,
     /// Whether it is a node of this participant.
     pub local: bool,
+}
+
+/// HISTORY as the graph knows it. DDS discovery does not tell it: it is
+/// known of the endpoints of this participant only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphHistory {
+    /// Not known.
+    Unknown,
+    /// KEEP_LAST with this depth.
+    KeepLast(usize),
+    /// KEEP_ALL.
+    KeepAll,
+}
+
+/// The QoS of a writer or reader of the graph: what DDS discovery tells
+/// of it, or what it was made with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndpointQos {
+    /// RELIABILITY.
+    pub reliability: ReliabilityKind,
+    /// DURABILITY.
+    pub durability: DurabilityKind,
+    /// HISTORY.
+    pub history: GraphHistory,
+    /// The period of DEADLINE; `None` is infinite.
+    pub deadline: Option<Duration>,
+    /// The duration of LIFESPAN; `None` is infinite.
+    pub lifespan: Option<Duration>,
+    /// The kind of LIVELINESS.
+    pub liveliness: LivelinessKind,
+    /// The lease duration of LIVELINESS; `None` is infinite.
+    pub liveliness_lease: Option<Duration>,
+}
+
+impl From<&QosProfile> for EndpointQos {
+    /// The QoS of an endpoint made with `qos`: no deadline, no lifespan,
+    /// AUTOMATIC liveliness without a lease.
+    fn from(qos: &QosProfile) -> EndpointQos {
+        EndpointQos {
+            reliability: if qos.reliable {
+                ReliabilityKind::Reliable
+            } else {
+                ReliabilityKind::BestEffort
+            },
+            durability: if qos.transient_local {
+                DurabilityKind::TransientLocal
+            } else {
+                DurabilityKind::Volatile
+            },
+            history: match qos.depth {
+                Some(depth) => GraphHistory::KeepLast(depth),
+                None => GraphHistory::KeepAll,
+            },
+            deadline: None,
+            lifespan: None,
+            liveliness: LivelinessKind::Automatic,
+            liveliness_lease: None,
+        }
+    }
 }
 
 /// A DDS writer or reader of the graph.
@@ -51,10 +117,8 @@ pub struct GraphEndpoint {
     pub dds_topic: String,
     /// The DDS type name (`std_msgs::msg::dds_::String_`).
     pub dds_type: String,
-    /// RELIABILITY.
-    pub reliability: ReliabilityKind,
-    /// DURABILITY.
-    pub durability: DurabilityKind,
+    /// Its QoS.
+    pub qos: EndpointQos,
     /// USER_DATA (`typehash=...;`).
     pub user_data: Vec<u8>,
     /// The namespace and the name of its node, when known.
@@ -235,8 +299,7 @@ mod tests {
             writer,
             dds_topic: topic.into(),
             dds_type: ty.into(),
-            reliability: ReliabilityKind::Reliable,
-            durability: DurabilityKind::Volatile,
+            qos: EndpointQos::from(&QosProfile::DEFAULT),
             user_data: Vec::new(),
             node: node.map(|n| ("/".to_string(), n.to_string())),
             local: false,
@@ -254,12 +317,14 @@ mod tests {
                     namespace: "/".into(),
                     name: "talker".into(),
                     participant_gid: [0; 16],
+                    enclave: "/".into(),
                     local: false,
                 },
                 GraphNode {
                     namespace: "/".into(),
                     name: "server".into(),
                     participant_gid: [0; 16],
+                    enclave: "/".into(),
                     local: false,
                 },
             ],

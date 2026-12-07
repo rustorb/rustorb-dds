@@ -18,11 +18,11 @@ use std::sync::{Arc, Mutex};
 
 use rustorb_dds::{
     DataReader, DataReaderQos, DataWriter, DiscoveredEndpoint, DomainParticipant, DurabilityKind,
-    DynamicData, GuardCondition, Guid, History, ParticipantConfig, Reliability, ReliabilityKind,
+    DynamicData, GuardCondition, Guid, GuidPrefix, History, ParticipantConfig, Reliability,
     SampleInfo,
 };
 
-use crate::graph::{Graph, GraphEndpoint, GraphNode};
+use crate::graph::{EndpointQos, Graph, GraphEndpoint, GraphHistory, GraphNode};
 
 use crate::library::{MessageType, TypeLibrary};
 use crate::names::{
@@ -52,8 +52,7 @@ struct LocalEndpoint {
     writer: bool,
     dds_topic: String,
     dds_type: String,
-    reliability: ReliabilityKind,
-    durability: DurabilityKind,
+    qos: EndpointQos,
     user_data: Vec<u8>,
 }
 
@@ -70,6 +69,8 @@ struct Context {
     endpoints: Mutex<BTreeMap<Guid, LocalEndpoint>>,
     /// Triggered when the graph may have changed.
     graph_condition: GuardCondition,
+    /// The enclave this participant announces.
+    enclave: String,
     nodes: Mutex<BTreeMap<u64, NodeEntry>>,
     next_node: AtomicU64,
     publisher: rustorb_dds::Publisher,
@@ -191,6 +192,7 @@ impl Context {
                 namespace: n.namespace.clone(),
                 name: n.name.clone(),
                 participant_gid: own,
+                enclave: self.enclave.clone(),
                 local: true,
             }));
             let endpoints = self.endpoints.lock().expect("not poisoned");
@@ -201,8 +203,7 @@ impl Context {
                     writer: e.writer,
                     dds_topic: e.dds_topic.clone(),
                     dds_type: e.dds_type.clone(),
-                    reliability: e.reliability,
-                    durability: e.durability,
+                    qos: e.qos,
                     user_data: e.user_data.clone(),
                     node: node_of(&nodes, guid),
                     local: true,
@@ -210,10 +211,18 @@ impl Context {
         }
         let remote = self.remote.lock().expect("not poisoned");
         for (gid, nodes) in remote.iter() {
+            let mut prefix = [0u8; 12];
+            prefix.copy_from_slice(&gid[..12]);
+            let enclave = self
+                .participant
+                .discovered_participant_user_data(&GuidPrefix(prefix))
+                .and_then(|u| UserData::parse(&u).get(ENCLAVE_KEY).map(str::to_string))
+                .unwrap_or_default();
             g.nodes.extend(nodes.iter().map(|n| GraphNode {
                 namespace: n.namespace.clone(),
                 name: n.name.clone(),
                 participant_gid: *gid,
+                enclave: enclave.clone(),
                 local: false,
             }));
         }
@@ -235,8 +244,15 @@ impl Context {
                     node: node_of(&nodes, &d.guid),
                     dds_topic: d.topic_name,
                     dds_type: d.type_name,
-                    reliability: d.reliability,
-                    durability: d.durability,
+                    qos: EndpointQos {
+                        reliability: d.reliability,
+                        durability: d.durability,
+                        history: GraphHistory::Unknown,
+                        deadline: d.deadline,
+                        lifespan: d.lifespan,
+                        liveliness: d.liveliness,
+                        liveliness_lease: d.liveliness_lease,
+                    },
                     user_data: d.user_data,
                     local: false,
                 });
@@ -290,6 +306,7 @@ impl RosParticipant {
             user_data = u;
             config.user_data = user_data.to_bytes();
         }
+        let enclave = user_data.get(ENCLAVE_KEY).unwrap_or("/").to_string();
         let participant = DomainParticipant::with_config(config)?;
         let info_type = TypeLibrary::new().message(DISCOVERY_INFO_TYPE)?;
         let topic =
@@ -324,6 +341,7 @@ impl RosParticipant {
             remote: Mutex::new(BTreeMap::new()),
             endpoints: Mutex::new(BTreeMap::new()),
             graph_condition,
+            enclave,
             nodes: Mutex::new(BTreeMap::new()),
             next_node: AtomicU64::new(1),
             publisher,
@@ -487,7 +505,7 @@ impl Node {
             true,
             dds_topic,
             &ty.dynamic_type().get_name(),
-            qos,
+            &EndpointQos::from(qos),
             Node::user_data(ty, extra),
         )?;
         Ok(NodeWriter { writer, entry })
@@ -514,7 +532,7 @@ impl Node {
             false,
             dds_topic,
             &ty.dynamic_type().get_name(),
-            qos,
+            &EndpointQos::from(qos),
             Node::user_data(ty, extra),
         )?;
         Ok(NodeReader { reader, entry })
@@ -526,23 +544,14 @@ impl Node {
         writer: bool,
         dds_topic: &str,
         dds_type: &str,
-        qos: &QosProfile,
+        qos: &EndpointQos,
         user_data: Vec<u8>,
     ) -> Result<EndpointEntry> {
         let e = LocalEndpoint {
             writer,
             dds_topic: dds_topic.to_string(),
             dds_type: dds_type.to_string(),
-            reliability: if qos.reliable {
-                ReliabilityKind::Reliable
-            } else {
-                ReliabilityKind::BestEffort
-            },
-            durability: if qos.transient_local {
-                DurabilityKind::TransientLocal
-            } else {
-                DurabilityKind::Volatile
-            },
+            qos: *qos,
             user_data,
         };
         self.ctx
@@ -574,14 +583,14 @@ impl Node {
     /// dropped. For a layer that makes its own writers and readers (with
     /// [`create_raw_topic`](DomainParticipant::create_raw_topic), for
     /// instance). `qos` and `user_data` are what the endpoint was made
-    /// with.
+    /// with ([`EndpointQos::from`] a [`QosProfile`], or all of it).
     pub fn register_endpoint(
         &self,
         guid: Guid,
         writer: bool,
         dds_topic: &str,
         dds_type: &str,
-        qos: &QosProfile,
+        qos: &EndpointQos,
         user_data: &[u8],
     ) -> Result<Registration> {
         self.register(guid, writer, dds_topic, dds_type, qos, user_data.to_vec())
