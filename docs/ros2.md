@@ -83,6 +83,8 @@ let changed = ros.graph_condition();          // グラフが変わったかも�
 
 - `graph` は、SEDP で知った他の participant の writer・reader、他の participant が `ros_discovery_info` に書いたノードと endpoint の対応、自分のノードと endpoint を合わせたもの（`Graph`、`GraphNode`、`GraphEndpoint`）。`ros_discovery_info` は RELIABLE・TRANSIENT_LOCAL・KEEP_ALL の reader で読み、居なくなった participant の分は捨てる。
 - ノードの分からない endpoint（ROS 2 でない DDS のプログラム、または告知がまだ届いていない）は `node` が `None`。
+- `GraphEndpoint::qos`（`EndpointQos`）は RELIABILITY・DURABILITY・DEADLINE・LIFESPAN・LIVELINESS。他の participant の endpoint は SEDP が告げた値で、HISTORY は SEDP に無いので `GraphHistory::Unknown`。自分の endpoint は作ったときの QoS（HISTORY も）。`Node::register_endpoint` には `EndpointQos` を渡す（`EndpointQos::from(&QosProfile)` でも作れる）。
+- `GraphNode::enclave` は、そのノードの participant が USER_DATA に載せた `enclave=...;`（rustorb-dds の `DomainParticipant::discovered_participant_user_data`）。載せていなければ空。
 - service は要求の topic で数える：`rq/` の reader が server、writer が client。型は `pkg/srv/Name`（`_Request`・`_Response` を外す）。
 - `graph_condition` は、他の participant の endpoint が見つかった・変わった・消えたとき（rustorb-dds の `DomainParticipant::set_discovery_condition`）、`ros_discovery_info` に何か届いたとき、自分のノードや endpoint が変わったときに true になる。読む側が false に戻す。
 - `Node::register_endpoint` は、別の方法で作った writer・reader（`create_raw_topic` のものなど）をノードのものとして告知し、グラフに入れる。rmw の層（rustorb/rustorb-dds#157）のため。

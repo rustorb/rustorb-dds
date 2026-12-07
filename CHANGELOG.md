@@ -10,6 +10,15 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- rustorb-dds-ros2: more of the graph (#161). `GraphEndpoint::qos`
+  (`EndpointQos`) has DEADLINE, LIFESPAN and LIVELINESS with RELIABILITY
+  and DURABILITY (which were fields of `GraphEndpoint`), and HISTORY for
+  the endpoints of this participant; `Node::register_endpoint` takes an
+  `EndpointQos`. `GraphNode::enclave` is the enclave of the node's
+  participant.
+- `DiscoveredEndpoint` has `deadline`, `lifespan`, `liveliness` and
+  `liveliness_lease`; `DomainParticipant::discovered_participant_user_data`
+  gives the USER_DATA of a discovered participant (#161).
 - `ParticipantConfig::type_information` (#159): turned off, the writers
   and readers of the participant announce no TypeInformation and match
   by the name of the type alone. `RosParticipant` turns it off: Fast DDS

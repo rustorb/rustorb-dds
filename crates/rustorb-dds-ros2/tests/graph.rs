@@ -254,14 +254,28 @@ fn the_graph_of_two_participants() {
     assert_eq!(p[0].participant_gid, a.gid());
     assert!(!p[0].local);
     assert_eq!(p[0].node, Some(("/demo".into(), "talker".into())));
-    assert_eq!(p[0].reliability, rustorb_dds::ReliabilityKind::Reliable);
+    assert_eq!(p[0].qos.reliability, rustorb_dds::ReliabilityKind::Reliable);
+    // What discovery tells of the QoS of another participant's writer:
+    // no history.
+    assert_eq!(p[0].qos.history, rustorb_dds_ros2::GraphHistory::Unknown);
+    assert_eq!(p[0].qos.deadline, None);
+    assert_eq!(p[0].qos.liveliness, rustorb_dds::LivelinessKind::Automatic);
+    // The enclave of each node is that of its participant.
+    assert!(g.nodes.iter().all(|n| n.enclave == "/"));
     assert_eq!(p[0].user_data().type_hash(), Some(ty.type_hash()));
     let s = g.subscriptions("/demo/chatter");
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].gid, subscription.gid());
     assert!(s[0].local);
     assert_eq!(s[0].node, Some(("/".into(), "listener".into())));
-    assert_eq!(s[0].reliability, rustorb_dds::ReliabilityKind::BestEffort);
+    assert_eq!(
+        s[0].qos.reliability,
+        rustorb_dds::ReliabilityKind::BestEffort
+    );
+    assert_eq!(
+        s[0].qos.history,
+        rustorb_dds_ros2::GraphHistory::KeepLast(5)
+    );
     assert_eq!(
         g.publisher_names_and_types_by_node("/demo", "talker").len(),
         1
