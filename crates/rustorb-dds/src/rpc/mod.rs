@@ -414,7 +414,7 @@ fn announce_client_id<A, B>(writer: &DataWriter<A>, reader: &DataReader<B>) -> R
 /// Waits, a little at a time, until `f` gives something or `timeout`
 /// passes.
 fn wait_until<R>(timeout: Duration, mut f: impl FnMut() -> Option<R>) -> Option<R> {
-    let deadline = Instant::now() + timeout;
+    let deadline = crate::participant::deadline_after(timeout);
     loop {
         if let Some(r) = f() {
             return Some(r);

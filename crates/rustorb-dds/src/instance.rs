@@ -305,6 +305,9 @@ struct Instance {
     no_writers_generation_count: u32,
     /// The live writers that write it.
     writers: BTreeSet<Guid>,
+    /// Its writers that lost their liveliness and are still matched:
+    /// they may write it again.
+    lost: BTreeSet<Guid>,
     samples: VecDeque<Stored>,
     /// The last value received, for `get_key_value` and for recognising
     /// key-only payloads without a key hash.
@@ -312,6 +315,26 @@ struct Instance {
 }
 
 impl Instance {
+    /// Keeps the history within KEEP_LAST: the depth counts the samples
+    /// with a value (DDS 1.4, 2.2.3.18), so a sample that only tells of
+    /// a change of the instance state (2.2.2.5.1.14) does not push a
+    /// value out that was not taken yet. The oldest go, with the
+    /// samples without value among them.
+    fn trim(&mut self, history: History) {
+        if let History::KeepLast(depth) = history {
+            let mut values = self.samples.iter().filter(|s| s.payload.is_some()).count();
+            while values > depth.max(1) {
+                if self
+                    .samples
+                    .pop_front()
+                    .is_some_and(|s| s.payload.is_some())
+                {
+                    values -= 1;
+                }
+            }
+        }
+    }
+
     fn new() -> Self {
         Instance {
             state: InstanceState::Alive,
@@ -319,6 +342,7 @@ impl Instance {
             disposed_generation_count: 0,
             no_writers_generation_count: 0,
             writers: BTreeSet::new(),
+            lost: BTreeSet::new(),
             samples: VecDeque::new(),
             last_value: None,
         }
@@ -400,11 +424,17 @@ impl ReaderHistory {
         self.instances.contains_key(h)
     }
 
-    /// Whether the reader has the instance and it is ALIVE.
-    pub(crate) fn is_alive(&self, h: &InstanceHandle) -> bool {
-        self.instances
-            .get(h)
-            .is_some_and(|i| i.state == InstanceState::Alive)
+    /// Whether the reader has the instance and samples of it are still
+    /// expected (for DEADLINE): it is ALIVE, or it has no writers only
+    /// because those it had lost their liveliness, and are still
+    /// matched. A writer that is silent for longer than its lease
+    /// misses the deadline too; one that is gone, or disposed the
+    /// instance, does not.
+    pub(crate) fn is_expected(&self, h: &InstanceHandle) -> bool {
+        self.instances.get(h).is_some_and(|i| {
+            i.state == InstanceState::Alive
+                || (i.state == InstanceState::NotAliveNoWriters && !i.lost.is_empty())
+        })
     }
 
     /// Whether some sample passes `filter` (the trigger of a
@@ -518,6 +548,7 @@ impl ReaderHistory {
                 }
                 inst.state = InstanceState::Alive;
                 inst.writers.insert(c.writer);
+                inst.lost.remove(&c.writer);
                 // Kept for a keyed topic only: a keyless one needs no
                 // key, and keeping it cost a copy of every sample (#112).
                 // (The handle does not tell: a key can hash to zeros.)
@@ -560,11 +591,7 @@ impl ReaderHistory {
             no_writers_generation_count: inst.no_writers_generation_count,
             arrival: self.arrivals,
         });
-        if let History::KeepLast(depth) = self.history {
-            while inst.samples.len() > depth.max(1) {
-                inst.samples.pop_front();
-            }
-        }
+        inst.trim(self.history);
         true
     }
 
@@ -609,7 +636,18 @@ impl ReaderHistory {
     /// before is still told apart from what it sends once it is back.
     pub(crate) fn writer_lost(&mut self, writer: &Guid) -> bool {
         let last = self.last_sn.get(writer).copied();
+        let written: Vec<InstanceHandle> = self
+            .instances
+            .iter()
+            .filter(|(_, i)| i.writers.contains(writer))
+            .map(|(h, _)| *h)
+            .collect();
         let added = self.writer_gone(writer);
+        for h in written {
+            if let Some(i) = self.instances.get_mut(&h) {
+                i.lost.insert(*writer);
+            }
+        }
         if let Some(sn) = last {
             self.last_sn.insert(*writer, sn);
         }
@@ -621,6 +659,9 @@ impl ReaderHistory {
     /// NOT_ALIVE_NO_WRITERS. Returns whether a sample was added.
     pub(crate) fn writer_gone(&mut self, writer: &Guid) -> bool {
         self.last_sn.remove(writer);
+        for i in self.instances.values_mut() {
+            i.lost.remove(writer);
+        }
         let handles: Vec<InstanceHandle> = self
             .instances
             .iter()
@@ -649,11 +690,7 @@ impl ReaderHistory {
                 arrival: self.arrivals,
             };
             inst.samples.push_back(s);
-            if let History::KeepLast(depth) = self.history {
-                while inst.samples.len() > depth.max(1) {
-                    inst.samples.pop_front();
-                }
-            }
+            inst.trim(self.history);
             added = true;
         }
         added
@@ -665,7 +702,7 @@ impl ReaderHistory {
         if self
             .instances
             .get(&h)
-            .is_some_and(|i| i.samples.is_empty() && i.writers.is_empty())
+            .is_some_and(|i| i.samples.is_empty() && i.writers.is_empty() && i.lost.is_empty())
         {
             self.instances.remove(&h);
         }

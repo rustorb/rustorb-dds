@@ -487,7 +487,7 @@ impl<T> DataWriter<T> {
     /// Waits until at least `count` readers are matched, or `timeout`
     /// passes. Returns whether they are.
     pub fn wait_for_subscriptions(&self, count: usize, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
+        let deadline = crate::participant::deadline_after(timeout);
         loop {
             if self.matched_subscriptions().len() >= count {
                 return true;

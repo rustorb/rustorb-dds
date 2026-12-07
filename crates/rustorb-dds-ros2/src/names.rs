@@ -14,8 +14,8 @@
 //! The rules on the names themselves are those of the ROS 2 design
 //! article "Topic and Service name mapping to DDS" and of the ROS 2
 //! documentation on names: a name is tokens of `[A-Za-z0-9_]` that do not
-//! start with a digit, separated by `/`; no empty token, no `__`, no
-//! trailing `/`. A fully qualified name starts with `/`.
+//! start with a digit, separated by `/`; no empty token, no
+//! trailing `/` (as rmw checks them: `__` is let through). A fully qualified name starts with `/`.
 
 use std::fmt;
 
@@ -178,9 +178,9 @@ fn validate_tokens(what: &str, name: &str, body: &str) -> Result<()> {
             )));
         }
     }
-    if name.contains("__") {
-        return Err(Error::Name(format!("{what} {name:?} has '__'")));
-    }
+    // `__` is let through: the design article does not want it, but
+    // the checks of rmw (rmw/validate_full_topic_name.h and the like)
+    // have no such rule, and names with it are used.
     Ok(())
 }
 
@@ -197,7 +197,7 @@ pub fn validate_full_topic_name(name: &str) -> Result<()> {
     validate_tokens("topic name", name, body)
 }
 
-/// Checks a node name: `[A-Za-z_][A-Za-z0-9_]*`, without `__`.
+/// Checks a node name: `[A-Za-z_][A-Za-z0-9_]*`.
 pub fn validate_node_name(name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(Error::Name("the node name is empty".to_string()));
@@ -368,7 +368,7 @@ mod tests {
         assert!(topic_to_dds("/a//b").is_err());
         assert!(topic_to_dds("/a/").is_err());
         assert!(topic_to_dds("/a/1b").is_err());
-        assert!(topic_to_dds("/a__b").is_err());
+        assert_eq!(topic_to_dds("/a__b").unwrap(), "rt/a__b");
         assert!(topic_to_dds("/a-b").is_err());
         assert_eq!(
             topic_from_dds("rt/ns/chatter"),

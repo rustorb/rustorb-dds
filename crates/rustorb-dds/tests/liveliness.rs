@@ -270,3 +270,87 @@ fn deadlines() {
     let after = writer.offered_deadline_missed_status().total_count;
     assert_eq!(before, after);
 }
+
+/// A value not taken yet stays when its writer loses its liveliness,
+/// also under KEEP_LAST(1): the sample that tells of the instance state
+/// does not take its place.
+#[test]
+fn a_value_outlives_the_liveliness_of_its_writer() {
+    let a = participant(39);
+    let b = participant(39);
+    let (writer, reader) = pair(
+        &a,
+        &b,
+        "kept",
+        writer_qos(LivelinessKind::ManualByTopic),
+        reader_qos(),
+    );
+    writer.write(&greeting(7)).unwrap();
+    wait_until("the sample", || {
+        reader.wait_for_data(Duration::from_millis(50))
+    });
+    wait_until("not alive", || {
+        reader.liveliness_changed_status().not_alive_count == 1
+    });
+    let samples = reader.take();
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[0].data.as_ref().map(|g| g.index), Some(7));
+    assert_eq!(
+        samples[0].info.instance_state,
+        InstanceState::NotAliveNoWriters
+    );
+    assert!(samples[1].data.is_none());
+}
+
+/// A wait "without end" (`Duration::MAX`) is one, not an overflow.
+#[test]
+fn waits_take_the_longest_timeout() {
+    let a = participant(40);
+    let writer = a
+        .create_publisher()
+        .unwrap()
+        .create_datawriter_with_qos(
+            &a.create_topic::<Greeting>("long").unwrap(),
+            DataWriterQos::default(),
+        )
+        .unwrap();
+    writer.write(&greeting(1)).unwrap();
+    // No reader: nothing is left to acknowledge.
+    writer.wait_for_acknowledgments(Duration::MAX).unwrap();
+    assert!(writer.wait_for_subscriptions(0, Duration::MAX));
+}
+
+/// A writer that is silent for longer than its lease and than the
+/// deadline misses the deadline of its reader too: losing its liveliness
+/// does not end the wait for its samples.
+#[test]
+fn a_writer_without_liveliness_still_misses_the_deadline() {
+    let a = participant(41);
+    let b = participant(41);
+    let (writer, reader) = pair(
+        &a,
+        &b,
+        "late",
+        DataWriterQos {
+            deadline: Some(LEASE * 2),
+            ..writer_qos(LivelinessKind::ManualByTopic)
+        },
+        DataReaderQos {
+            deadline: Some(LEASE * 2),
+            ..reader_qos()
+        },
+    );
+    writer.write(&greeting(1)).unwrap();
+    wait_until("the sample", || {
+        reader.wait_for_data(Duration::from_millis(50))
+    });
+    assert_eq!(reader.take().len(), 1);
+    wait_until("not alive", || {
+        reader.liveliness_changed_status().not_alive_count == 1
+    });
+    // The sample that tells so is taken: nothing is left of the instance.
+    reader.take();
+    wait_until("a deadline missed", || {
+        reader.requested_deadline_missed_status().total_count >= 1
+    });
+}

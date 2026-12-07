@@ -76,6 +76,18 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Fixed
 
+- Found with the tests of rcl on rmw_rustorb (#168):
+  - A sample that only tells of a change of the instance state (a writer
+    lost its liveliness or is gone, a disposal) no longer pushes a value out
+    of a KEEP_LAST history that was not taken yet: the depth counts the
+    samples with a value.
+  - A reader's DEADLINE keeps counting for an instance whose writers lost
+    their liveliness and are still matched; it stopped with the liveliness.
+  - `wait_for_acknowledgments`, `wait_for_subscriptions`,
+    `wait_for_publications` and the other waits take `Duration::MAX`; they
+    panicked on the overflow.
+  - rustorb-dds-ros2: topic, node and namespace names with `__` are valid,
+    as rmw's own checks have it; the graph left their topics out.
 - Content filters compare a `float` member in single precision: `f =
   1.23456` was true of no sample, as no `float` is that `double` (#165).
 - The first data of a TRANSIENT_LOCAL Fast DDS writer came only after

@@ -138,15 +138,18 @@ fn instances_in_one_participant() {
     let s = reader.take_with(not_alive);
     assert_eq!(
         summary(&reader, &s),
+        // The sample that tells of the disposal does not count in
+        // KEEP_LAST(2): both values of instance 2 are still there.
         [
+            (2, 2, NotAliveDisposed),
             (2, 3, NotAliveDisposed),
             (3, 1, NotAliveNoWriters),
             (2, 0, NotAliveDisposed),
             (3, 0, NotAliveNoWriters),
         ]
     );
-    assert!(!s[2].info.valid_data);
-    assert_eq!(s[1].info.view_state, ViewState::New);
+    assert!(!s[3].info.valid_data);
+    assert_eq!(s[2].info.view_state, ViewState::New);
     // Instance 1 is untouched and was read before.
     let s = reader.take();
     assert_eq!(summary(&reader, &s), [(1, 2, Alive), (1, 3, Alive)]);
