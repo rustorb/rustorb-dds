@@ -220,3 +220,146 @@ impl<T: PlainType + std::fmt::Debug> std::fmt::Debug for ReadLoan<T> {
         (**self).fmt(f)
     }
 }
+
+/// Octets on the heap whose octet 4 is aligned to 8, as the value of a
+/// payload after its encapsulation header.
+#[derive(Debug)]
+pub(crate) struct Aligned {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl Aligned {
+    fn zeroed(len: usize) -> Aligned {
+        Aligned {
+            words: vec![0; (4 + len).div_ceil(8)],
+            len,
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the words hold at least 4 + len octets; any octets
+        // are valid.
+        unsafe { std::slice::from_raw_parts((self.words.as_ptr() as *const u8).add(4), self.len) }
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `bytes`, borrowed alone.
+        unsafe {
+            std::slice::from_raw_parts_mut((self.words.as_mut_ptr() as *mut u8).add(4), self.len)
+        }
+    }
+}
+
+/// A payload loaned to a writer of serialized samples
+/// ([`RawSample`](crate::RawSample)) to fill: the encapsulation header
+/// and the value, in shared memory when the writer has a pool, else on
+/// the heap. Either way the value (octet 4 on) is aligned to 8, so that a
+/// layer whose values in memory are their serialized form can build them
+/// in place. See
+/// [`DataWriter::loan_raw`](crate::DataWriter::loan_raw).
+#[derive(Debug)]
+pub struct RawWriteLoan {
+    pub(crate) inner: RawWriteInner,
+}
+
+#[derive(Debug)]
+pub(crate) enum RawWriteInner {
+    #[cfg(feature = "shm")]
+    Shared(rustorb_rtps::shm::PoolSlot, usize),
+    Heap(Aligned),
+}
+
+impl RawWriteLoan {
+    pub(crate) fn heap(len: usize) -> Self {
+        RawWriteLoan {
+            inner: RawWriteInner::Heap(Aligned::zeroed(len)),
+        }
+    }
+
+    /// Whether the payload is in shared memory.
+    pub fn is_shared(&self) -> bool {
+        match &self.inner {
+            #[cfg(feature = "shm")]
+            RawWriteInner::Shared(..) => true,
+            RawWriteInner::Heap(_) => false,
+        }
+    }
+}
+
+impl Deref for RawWriteLoan {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match &self.inner {
+            #[cfg(feature = "shm")]
+            RawWriteInner::Shared(slot, len) => &slot.bytes()[..*len],
+            RawWriteInner::Heap(a) => a.bytes(),
+        }
+    }
+}
+
+impl DerefMut for RawWriteLoan {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match &mut self.inner {
+            #[cfg(feature = "shm")]
+            RawWriteInner::Shared(slot, len) => &mut slot.bytes_mut()[..*len],
+            RawWriteInner::Heap(a) => a.bytes_mut(),
+        }
+    }
+}
+
+/// A serialized sample read without a copy where it can be: the payload
+/// (the encapsulation header and the value) in the shared memory of the
+/// writer, held there until this is dropped, or a copy of its own.
+/// Either way the value (octet 4 on) is aligned to 8. See
+/// [`DataReader::take_raw_loaned`](crate::DataReader::take_raw_loaned).
+#[derive(Debug)]
+pub struct RawReadLoan {
+    inner: RawReadInner,
+}
+
+#[derive(Debug)]
+enum RawReadInner {
+    #[cfg(feature = "shm")]
+    Shared(rustorb_rtps::shm::PoolLoan),
+    Owned(Aligned),
+}
+
+impl RawReadLoan {
+    pub(crate) fn owned(payload: &[u8]) -> Self {
+        let mut a = Aligned::zeroed(payload.len());
+        a.bytes_mut().copy_from_slice(payload);
+        RawReadLoan {
+            inner: RawReadInner::Owned(a),
+        }
+    }
+
+    /// The payload in a pool, if its value is aligned there.
+    #[cfg(feature = "shm")]
+    pub(crate) fn shared(l: &rustorb_rtps::shm::PoolLoan) -> Option<Self> {
+        let b = l.bytes();
+        (b.len() >= 4 && (b[4..].as_ptr() as usize).is_multiple_of(8)).then(|| RawReadLoan {
+            inner: RawReadInner::Shared(l.clone()),
+        })
+    }
+
+    /// Whether the payload is read in place, in shared memory.
+    pub fn is_shared(&self) -> bool {
+        match &self.inner {
+            #[cfg(feature = "shm")]
+            RawReadInner::Shared(_) => true,
+            RawReadInner::Owned(_) => false,
+        }
+    }
+}
+
+impl Deref for RawReadLoan {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match &self.inner {
+            #[cfg(feature = "shm")]
+            RawReadInner::Shared(l) => l.bytes(),
+            RawReadInner::Owned(a) => a.bytes(),
+        }
+    }
+}

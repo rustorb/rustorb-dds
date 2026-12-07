@@ -10,6 +10,13 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- Loans of serialized samples (#170): `DataWriter<RawSample>::loan_raw`
+  lends a payload in the writer's pool in shared memory (or on the heap),
+  `write_raw_loaned` publishes it, and
+  `DataReader<RawSample>::take_raw_loaned` reads the payloads in place
+  where they are in a writer's pool. The value of each is aligned to 8.
+  For the loaned messages of an rmw layer, whose messages of a fixed size
+  can be their serialized form.
 - `DataReader::set_content_filter` gives a reader a content filter,
   another one, or none after it was made, and `DataReader::content_filter`
   tells it (#165): for the subscriptions of ROS 2, whose filter can be set

@@ -108,7 +108,7 @@ pub use listener::{
     AnyDataReader, AnyDataWriter, DataReaderListener, DataWriterListener,
     DomainParticipantListener, PublisherListener, SubscriberListener, TopicListener,
 };
-pub use loan::{PlainType, ReadLoan, WriteLoan};
+pub use loan::{PlainType, RawReadLoan, RawWriteLoan, ReadLoan, WriteLoan};
 pub use participant::{DiscoveredEndpoint, DomainParticipant, ParticipantConfig, VENDOR_ID};
 pub use publisher::{DataWriter, Publisher, WriteParams};
 pub use qos::{

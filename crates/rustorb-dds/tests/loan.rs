@@ -527,3 +527,131 @@ fn compare_loans_and_copies() {
         .join()
         .unwrap();
 }
+
+/// A payload of `Frame` in memory: the header, then the value.
+fn fill_raw(p: &mut [u8], i: u32) {
+    let f = frame(i);
+    p[..4].copy_from_slice(&[0, 1, 0, 0]);
+    assert_eq!(p.len(), 4 + std::mem::size_of::<Frame>());
+    assert_eq!(p[4..].as_ptr() as usize % 8, 0, "the value is aligned");
+    // SAFETY: room for a Frame, aligned.
+    unsafe { std::ptr::write(p[4..].as_mut_ptr() as *mut Frame, f) };
+}
+
+/// Takes raw loans until there are `n`.
+fn take_raw(r: &DataReader<rustorb_dds::RawSample>, n: usize) -> Vec<rustorb_dds::RawReadLoan> {
+    let deadline = Instant::now() + WAIT;
+    let mut got = Vec::new();
+    while got.len() < n && Instant::now() < deadline {
+        got.extend(r.take_raw_loaned().into_iter().filter_map(|s| s.data));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(got.len(), n);
+    got
+}
+
+fn check_raw(p: &[u8], i: u32) {
+    assert_eq!(p.len(), 4 + std::mem::size_of::<Frame>());
+    assert_eq!(p[4..].as_ptr() as usize % 8, 0, "the value is aligned");
+    // SAFETY: a Frame written by `fill_raw`, aligned.
+    check_frame(unsafe { &*(p[4..].as_ptr() as *const Frame) }, i);
+}
+
+/// Raw loans (the loans of a layer that serializes by itself): read in
+/// place by a raw reader of another participant, as a value by a typed
+/// one, and copied once a reader is not reached by shared memory.
+#[test]
+fn raw_payloads_are_loaned() {
+    use rustorb_dds::DynamicType;
+    const LEN: usize = 4 + std::mem::size_of::<Frame>();
+    let (a, b, c) = (
+        participant(88, true),
+        participant(88, true),
+        participant(88, false),
+    );
+    let ty = DynamicType::from(<Frame as DescribeType>::describe_type());
+    let raw_writer = |p: &DomainParticipant| {
+        let t = p.create_raw_topic("Raw", &ty).unwrap();
+        p.create_publisher()
+            .unwrap()
+            .create_datawriter_with_qos(
+                &t,
+                DataWriterQos {
+                    history: History::KeepLast(4),
+                    ..DataWriterQos::default()
+                },
+            )
+            .unwrap()
+    };
+    let raw_reader = |p: &DomainParticipant| {
+        let t = p.create_raw_topic("Raw", &ty).unwrap();
+        p.create_subscriber()
+            .unwrap()
+            .create_datareader_with_qos(
+                &t,
+                DataReaderQos {
+                    reliability: Reliability::reliable(),
+                    history: History::KeepAll,
+                    ..DataReaderQos::default()
+                },
+            )
+            .unwrap()
+    };
+    let w = raw_writer(&a);
+    let r = raw_reader(&b);
+    let typed = reader::<Frame>(&b, "Raw");
+    assert!(w.wait_for_subscriptions(2, WAIT));
+    assert!(r.wait_for_publications(1, WAIT));
+    assert!(typed.wait_for_publications(1, WAIT));
+
+    assert!(w.loan_raw(3).is_err(), "no room for the header");
+    for i in 0..5 {
+        let mut p = w.loan_raw(LEN).unwrap();
+        assert!(p.is_shared());
+        fill_raw(&mut p, i);
+        w.write_raw_loaned(p).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for (i, p) in take_raw(&r, 5).iter().enumerate() {
+        assert!(p.is_shared(), "in the writer's pool");
+        check_raw(p, i as u32);
+    }
+    for (i, s) in take_n(&typed, 5).iter().enumerate() {
+        check_frame(s.data.as_ref().unwrap(), i as u32);
+    }
+
+    // A header of another representation is refused.
+    let mut p = w.loan_raw(LEN).unwrap();
+    fill_raw(&mut p, 9);
+    p[..2].copy_from_slice(&[0, 7]);
+    assert!(w.write_raw_loaned(p).is_err());
+
+    // With a reader that shared memory does not reach, the payloads are
+    // sent, and each reader has a copy.
+    let udp = raw_reader(&c);
+    assert!(w.wait_for_subscriptions(3, WAIT));
+    assert!(udp.wait_for_publications(1, WAIT));
+    for i in 5..10 {
+        let mut p = w.loan_raw(LEN).unwrap();
+        fill_raw(&mut p, i);
+        w.write_raw_loaned(p).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for r in [&r, &udp] {
+        for (i, p) in take_raw(r, 5).iter().enumerate() {
+            assert!(!p.is_shared(), "sent");
+            check_raw(p, 5 + i as u32);
+        }
+    }
+
+    // Without shared memory the loan is on the heap, and works the same.
+    let heap = raw_writer(&c);
+    assert!(heap.wait_for_subscriptions(3, WAIT));
+    let mut p = heap.loan_raw(LEN).unwrap();
+    assert!(!p.is_shared());
+    fill_raw(&mut p, 20);
+    heap.write_raw_loaned(p).unwrap();
+    for r in [&r, &udp] {
+        check_raw(&take_raw(r, 1)[0], 20);
+    }
+}

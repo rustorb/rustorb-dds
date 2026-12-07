@@ -11,7 +11,7 @@ use crate::condition::StatusCondition;
 use crate::error::{Error, Result};
 use crate::instance::InstanceHandle;
 use crate::listener::{DataWriterListener, PublisherEntity, PublisherListener};
-use crate::loan::{LoanCheck, PlainType, WriteInner, WriteLoan};
+use crate::loan::{LoanCheck, PlainType, RawWriteInner, RawWriteLoan, WriteInner, WriteLoan};
 
 /// The smallest payload that [`DataWriter::write`] puts in shared memory
 /// for readers it sends to by reference; a smaller one goes through their
@@ -585,6 +585,81 @@ impl<T: PlainType> DataWriter<T> {
             let p = self.serialize(&crate::loan::zeroed_box::<T>()).ok()?;
             (p.len() == 4 + std::mem::size_of::<T>()).then(|| [p[0], p[1], p[2], p[3]])
         })
+    }
+}
+
+impl DataWriter<crate::RawSample> {
+    /// Lends a payload of `len` octets (the 4 of the encapsulation
+    /// header, then the value) to fill and then publish with
+    /// [`Self::write_raw_loaned`]: the loan of a layer that serializes by
+    /// itself and whose values in memory can be their serialized form
+    /// (a ROS 2 rmw with messages of a fixed size). The value is aligned
+    /// to 8. The payload is in the writer's pool in shared memory, where
+    /// the readers of this host read it in place, under the conditions of
+    /// [`DataWriter::loan_sample`]; otherwise it is on the heap, and
+    /// copied when written. It holds zeros, or an earlier payload of the
+    /// writer when its slot is used again: write all of it, the header
+    /// too.
+    pub fn loan_raw(&self, len: usize) -> Result<RawWriteLoan> {
+        if len < 4 {
+            return Err(Error::from(rustorb_xtypes::Error::BadParameter(
+                "a payload shorter than its encapsulation header".into(),
+            )));
+        }
+        #[cfg(feature = "shm")]
+        if let Some(pool) = self.shared.writer_pool(&self.guid, len, 0)?
+            && let Some(slot) = pool
+                .acquire()
+                .or_else(|| self.shared.wait_for_slot(&self.guid, &pool))
+        {
+            return Ok(RawWriteLoan {
+                inner: RawWriteInner::Shared(slot, len),
+            });
+        }
+        Ok(RawWriteLoan::heap(len))
+    }
+
+    /// Publishes a loaned payload, as [`Self::write`] does a sample.
+    pub fn write_raw_loaned(&self, payload: RawWriteLoan) -> Result<()> {
+        self.write_raw_loaned_w_timestamp(payload, Time::now())
+    }
+
+    /// Like [`Self::write_raw_loaned`], with the source timestamp given.
+    pub fn write_raw_loaned_w_timestamp(
+        &self,
+        payload: RawWriteLoan,
+        timestamp: Time,
+    ) -> Result<()> {
+        match payload.inner {
+            #[cfg(feature = "shm")]
+            RawWriteInner::Shared(slot, len) => {
+                // Checks the header as `write` does; a keyed type needs
+                // the sample for its instance.
+                let sample;
+                let h = if self.samples.keyed() {
+                    sample = crate::RawSample(slot.bytes()[..len].to_vec());
+                    self.samples.instance_of(&sample)?
+                } else {
+                    let b = slot.bytes();
+                    let id = rustorb_cdr::xcdr::EncapsulationId::from_bytes([b[0], b[1]]).ok();
+                    if id.map(|id| id.format.encoding()) != Some(self.encoding) {
+                        return Err(Error::from(rustorb_xtypes::Error::BadParameter(
+                            "a loaned payload without the encapsulation header of the writer's \
+                             data representation"
+                                .into(),
+                        )));
+                    }
+                    InstanceHandle::KEYLESS
+                };
+                let payload = crate::instance::Payload::Loaned(slot.publish(len));
+                self.shared
+                    .write(self.guid, h, WriteOp::Value(payload, None, None), timestamp)
+                    .map(|_| ())
+            }
+            RawWriteInner::Heap(_) => {
+                self.write_w_timestamp(&crate::RawSample(payload.to_vec()), timestamp)
+            }
+        }
     }
 }
 

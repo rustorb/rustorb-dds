@@ -48,7 +48,7 @@ DCPS の API は Rust の `rustorb-dds` にあり、C ABI（[c-abi.md](c-abi.md)
 | DataReader: `read`・`take`、`_instance`、`_next_instance`、`_w_condition`、`max_samples`、`get_key_value`、`lookup_instance` | ✅ | `max_samples` は take にも効く（#67） |
 | `wait_for_historical_data` | 🟡 | Java はすぐ返す。TRANSIENT_LOCAL などの履歴は match 時に届く |
 | SampleInfo（sample・view・instance state、各カウンタ、時刻、ハンドル） | ✅ | `related_sample_identity` も（DDS-RPC） |
-| ゼロコピーの貸し出し（loan） | 🟡 | rustorb 独自の API（`loan_sample`、`take_loaned`）、Rust だけ、固定長の型だけ（[shm.md](shm.md)） |
+| ゼロコピーの貸し出し（loan） | 🟡 | rustorb 独自の API（`loan_sample`、`take_loaned`、直列化済みの標本には `loan_raw`、`take_raw_loaned`）、Rust だけ、固定長の型だけ（[shm.md](shm.md)） |
 
 ### QoS ポリシー
 
