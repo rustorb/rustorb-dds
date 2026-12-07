@@ -450,7 +450,7 @@ impl<T> DataReader<T> {
     /// Waits until there is a sample not yet read, or `timeout` passes.
     /// Returns whether there is one.
     pub fn wait_for_data(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
+        let deadline = crate::participant::deadline_after(timeout);
         let mut g = self.shared.lock_any();
         loop {
             let has = g
@@ -636,7 +636,7 @@ impl<T> DataReader<T> {
     /// Waits until at least `count` writers are matched, or `timeout`
     /// passes. Returns whether they are.
     pub fn wait_for_publications(&self, count: usize, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
+        let deadline = crate::participant::deadline_after(timeout);
         loop {
             if self.matched_publications().len() >= count {
                 return true;

@@ -631,7 +631,7 @@ impl ReaderState {
             }
         }
         let samples = &self.samples;
-        if self.deadlines.check(now, |h| samples.is_alive(h)) {
+        if self.deadlines.check(now, |h| samples.is_expected(h)) {
             changes |= StatusMask::REQUESTED_DEADLINE_MISSED;
         }
         self.samples.expire(now);
@@ -1637,6 +1637,15 @@ pub(crate) struct Shared {
     drop_state: AtomicU64,
 }
 
+/// When a wait of `timeout` from now ends. A timeout too long to add to
+/// the clock (`Duration::MAX`, the "infinite" of a caller) ends some
+/// thirty years from now.
+pub(crate) fn deadline_after(timeout: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(timeout)
+        .unwrap_or_else(|| now + Duration::from_secs(1 << 30))
+}
+
 impl Shared {
     /// Sends a message to one destination, given by its locators:
     /// through shared memory if the peer has a locator of it that can be
@@ -2458,7 +2467,7 @@ impl Shared {
             else {
                 return Err(Error::AlreadyDeleted);
             };
-            let deadline = Instant::now() + blocking;
+            let deadline = crate::participant::deadline_after(blocking);
             let mut asked = false;
             loop {
                 let Some(w) = g.writers.get_mut(&writer) else {
@@ -2602,7 +2611,7 @@ impl Shared {
         if w.qos.reliability.kind != ReliabilityKind::Reliable {
             return None;
         }
-        let deadline = Instant::now() + w.qos.reliability.max_blocking_time;
+        let deadline = crate::participant::deadline_after(w.qos.reliability.max_blocking_time);
         drop(self.request_acknowledgment(g, writer));
         loop {
             // Readers in other processes free slots with no word to this
@@ -2772,7 +2781,7 @@ impl Shared {
     /// Waits until every matched reliable reader has acknowledged every
     /// sample `writer` wrote, or `timeout` passes.
     pub(crate) fn wait_for_acknowledgments(&self, writer: &Guid, timeout: Duration) -> Result<()> {
-        let deadline = Instant::now() + timeout;
+        let deadline = crate::participant::deadline_after(timeout);
         let g = self.lock()?;
         let mut g = self.request_acknowledgment(g, writer);
         loop {
@@ -3571,7 +3580,7 @@ impl DomainParticipant {
         topic_name: &str,
         timeout: Duration,
     ) -> Result<Option<DynamicType>> {
-        let deadline = Instant::now() + timeout;
+        let deadline = crate::participant::deadline_after(timeout);
         loop {
             {
                 let mut g = self.shared.lock()?;
