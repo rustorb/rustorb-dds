@@ -6,7 +6,7 @@ on the NuGet package (`Rustorb.Dds`) and the gem (`rustorb-dds`), have one
 version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 `python-v0.1.0`. See [docs/release.md](docs/release.md).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-08
 
 ### Added
 

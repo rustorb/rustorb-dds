@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustorb-cdr",
  "rustorb-dds-security",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds-corba"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustorb-cdr",
  "rustorb-core",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds-ffi"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustorb-cdr",
  "rustorb-dds",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds-perf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustorb-dds",
  "rustorb-typesupport",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds-python"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "pyo3",
  "pyo3-build-config",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds-ros2"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustorb-cdr",
  "rustorb-dds",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds-security"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-rtps"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "memmap2",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "rustorb-xtypes"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustorb-cdr",
  "rustorb-typesupport",
