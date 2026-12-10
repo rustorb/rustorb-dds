@@ -207,9 +207,13 @@ if [ "$SECURITY" = 1 ]; then
   # Data signed rather than encrypted, for the large secure cases.
   "$ROOT/interop/security/gen.sh" "$OUT/security-SIGN" NONE SIGN || exit 1
 fi
-# Prefixes that run a command with DDS Security on.
+# Prefixes that run a command with DDS Security on. The handshake and key
+# exchange steps of rustorb-dds, and Fast DDS's warnings, go to the
+# case's logs, for a case whose participants never match (#167).
 secure_env() {
   echo "RUSTORB_DDS_SECURITY=$1/rustorb.properties"
+  echo "RUSTORB_DDS_SECURITY_LOG=1"
+  echo "FASTDDS_LOG=warning"
   echo "CYCLONEDDS_URI=file://$1/cyclonedds.xml"
   echo "FASTRTPS_DEFAULT_PROFILES_FILE=$1/fastdds.xml"
 }
@@ -321,6 +325,15 @@ run_case() {
     RESULTS+=("FAIL $name (publisher $pub_rc, subscriber $sub_rc)")
     FAILED+=("$name")
     tail -n 5 "$dir/pub.log" "$dir/sub.log"
+    # The security steps, when the case had DDS Security on.
+    if grep -q "rustorb-dds security:" "$dir/pub.log" "$dir/sub.log"; then
+      echo "--- $name: rustorb-dds security log"
+      grep -h "rustorb-dds security:" "$dir/pub.log" "$dir/sub.log" | head -n "${DUMP_LINES:-200}"
+      echo "--- $name: Fast DDS warnings"
+      grep -h -i -E "security|handshake" "$dir/pub.log" "$dir/sub.log" |
+        grep -v -e "rustorb-dds security:" -e "No key material yet" |
+        sed 's/\x1b\[[0-9;]*m//g' | head -n 40
+    fi
     if [ "${DUMP:-0}" = 1 ] && [ -f "$dir/capture.pcap" ]; then
       echo "--- $name: RTPS trace (domain $DOMAIN)"
       python3 "$ROOT/interop/rtps_dump.py" "$dir/capture.pcap" "$DOMAIN" --trace 2>/dev/null | uniq | head -n "${DUMP_LINES:-200}"
