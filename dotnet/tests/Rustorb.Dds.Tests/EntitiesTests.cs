@@ -203,6 +203,26 @@ public sealed class EntitiesTests : IDisposable
     }
 
     [Fact]
+    public void LifespanDropsExpiredSamples()
+    {
+        Assert.True(DataWriterQos.Default.Lifespan.Duration.IsInfinite);
+        Topic<Greeting> topic = dp.CreateTopic<Greeting>("short_lived");
+        Publisher pub = dp.CreatePublisher();
+        Subscriber sub = dp.CreateSubscriber();
+        DataWriter<Greeting> writer = pub.CreateDataWriter(topic, ReliableWriter() with
+        {
+            Lifespan = new Lifespan(TimeSpan.FromSeconds(2)),
+        });
+        DataReader<Greeting> reader = sub.CreateDataReader(topic, ReliableReader());
+        writer.WaitForSubscriptions(1, TenSeconds);
+        // A source timestamp 10 s ago: expired before it arrives.
+        writer.Write(new Greeting(1, "old"), Time.FromDateTimeOffset(DateTimeOffset.UtcNow.AddSeconds(-10)));
+        writer.Write(new Greeting(2, "new"));
+        writer.WaitForAcknowledgments(TenSeconds);
+        Assert.Equal(new uint[] { 2 }, reader.Take().Select(s => s.Data!.index).ToArray());
+    }
+
+    [Fact]
     public void WriteAndTake()
     {
         Topic<Greeting> topic = dp.CreateTopic<Greeting>("greetings");

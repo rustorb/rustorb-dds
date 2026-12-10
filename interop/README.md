@@ -6,7 +6,7 @@ subscriber receives the samples (rustorb-dds#8), best-effort and reliable
 (rustorb-dds#16), keyed instances with dispose and unregister
 (rustorb-dds#17), samples too large for a datagram, sent as DATA_FRAG
 (rustorb-dds#18), TRANSIENT_LOCAL late joiners and LIVELINESS
-(rustorb-dds#19).
+(rustorb-dds#19), and LIFESPAN (rustorb-dds#155).
 
 | Peer | Where it comes from | Program |
 |---|---|---|
@@ -66,6 +66,22 @@ sides TRANSIENT_LOCAL, but the publisher writes its `RELIABLE` samples at
 once, before there is a subscriber, then waits for one and for its
 acknowledgments. The subscriber creates its reader two seconds late and
 must still get all of them, in order.
+
+The `-lifespan` cases (rustorb-dds#155) are TRANSIENT_LOCAL ones whose
+writer has a LIFESPAN of 1 s, with three batches of 10 samples. The
+publisher writes the first at once, before the subscriber's reader
+exists: they expire in the writer's history before it comes. Once
+matched, it writes the second and waits for its acknowledgment; the
+subscriber does not take anything for 3 s, so they expire in its reader.
+Four seconds later the publisher writes the third. The subscriber must
+get the third batch, in order, and none of the others. Two things of
+Fast DDS 2.11, seen between two Fast DDS programs too: its writer stops
+sending to a reader once samples that reader has not acknowledged yet
+expire, so the Fast DDS publisher sends HEARTBEATs every 200 ms (instead
+of 3 s) to have the second batch acknowledged first; and its reader
+gives out samples that expired in it, so the Fast DDS subscriber lets
+the second batch through and checks only the first and the third.
+OpenDDS has no lifespan case.
 
 The `-transient` and `-persistent` cases (rustorb-dds#71) go from
 rustorb-dds only. Its publisher writes `RELIABLE` samples with a

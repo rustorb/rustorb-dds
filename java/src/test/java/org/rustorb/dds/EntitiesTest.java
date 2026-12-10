@@ -265,6 +265,27 @@ class EntitiesTest {
     }
 
     @Test
+    void lifespanDropsExpiredSamples() throws Exception {
+        DataWriterQos defaults = dp.createPublisher().getDefaultDataWriterQos();
+        assertTrue(defaults.getLifespan().getDuration().isInfinite());
+        Topic<Greeting> topic = dp.createTopic("short_lived", Greeting.class);
+        Publisher pub = dp.createPublisher();
+        Subscriber sub = dp.createSubscriber();
+        DataWriter<Greeting> writer = pub.createDataWriter(topic, reliableWriter(pub).withPolicies(
+                policy.History().withKeepAll(), policy.Lifespan().withDuration(2, TimeUnit.SECONDS)));
+        assertEquals(2000, writer.getQos().getLifespan().getDuration().getDuration(TimeUnit.MILLISECONDS));
+        DataReader<Greeting> reader = sub.createDataReader(topic, reliableReader(sub));
+        Rustorb.waitForSubscriptions(writer, 1, tenSeconds);
+        // A source timestamp 10 s ago: expired before it arrives.
+        writer.write(new Greeting(1, "old"), System.currentTimeMillis() - 10_000, TimeUnit.MILLISECONDS);
+        writer.write(new Greeting(2, "new"));
+        writer.waitForAcknowledgments(tenSeconds);
+        List<Sample<Greeting>> taken = takeAll(reader);
+        assertEquals(1, taken.size());
+        assertEquals(2, taken.get(0).getData().index);
+    }
+
+    @Test
     void writeAndTake() throws Exception {
         Topic<Greeting> topic = dp.createTopic("greetings", Greeting.class);
         assertEquals("greetings", topic.getName());

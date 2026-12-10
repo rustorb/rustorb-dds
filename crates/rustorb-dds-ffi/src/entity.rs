@@ -183,6 +183,9 @@ pub struct RddsWriterQos {
     pub service_max_samples: i32,
     pub service_max_instances: i32,
     pub service_max_samples_per_instance: i32,
+    /// LIFESPAN (DDS 1.4, 2.2.3.16); infinite by default. Added in ABI
+    /// version 2.
+    pub lifespan_duration: RddsDuration,
 }
 
 /// `rdds_reader_qos`.
@@ -361,6 +364,7 @@ pub(crate) unsafe fn writer_qos(q: *const RddsWriterQos) -> Res<DataWriterQos> {
     };
     qos.writer_data_lifecycle.autodispose_unregistered_instances =
         q.autodispose_unregistered_instances;
+    qos.lifespan = q.lifespan_duration.to_std()?;
     qos.durability_service = DurabilityService {
         service_cleanup_delay: q.service_cleanup_delay.finite()?,
         history: history(q.service_history_kind, q.service_history_depth)?,
@@ -497,6 +501,7 @@ pub unsafe extern "C" fn rdds_writer_qos_default(out: *mut RddsWriterQos) -> Sta
             service_max_samples_per_instance: unlimited(
                 ds.resource_limits.max_samples_per_instance,
             ),
+            lifespan_duration: RddsDuration::of(d.lifespan),
         };
         unsafe { set(out, q) }
     })

@@ -60,7 +60,7 @@ pub const TIMEOUT: Status = 10;
 pub const NO_DATA: Status = 11;
 
 /// The version of the ABI in the header (`RDDS_ABI_VERSION`).
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// `rdds_abi_version`: the ABI version of the library, to compare with
 /// `RDDS_ABI_VERSION` of the header the caller was built with.

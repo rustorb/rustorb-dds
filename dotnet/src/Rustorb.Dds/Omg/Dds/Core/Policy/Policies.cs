@@ -85,6 +85,9 @@ public sealed record Durability(DurabilityKind Kind)
 
 public sealed record Deadline(Duration Period);
 
+/// <summary>LIFESPAN: how long after its source timestamp a sample is given out.</summary>
+public sealed record Lifespan(Duration Duration);
+
 public sealed record Liveliness(LivelinessKind Kind, Duration LeaseDuration);
 
 public sealed record UserData(ImmutableArray<byte> Value)

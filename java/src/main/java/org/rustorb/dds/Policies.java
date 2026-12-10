@@ -23,6 +23,7 @@ import org.omg.dds.core.policy.Deadline;
 import org.omg.dds.core.policy.Durability;
 import org.omg.dds.core.policy.DurabilityService;
 import org.omg.dds.core.policy.History;
+import org.omg.dds.core.policy.Lifespan;
 import org.omg.dds.core.policy.Liveliness;
 import org.omg.dds.core.policy.Partition;
 import org.omg.dds.core.policy.PolicyFactory;
@@ -370,6 +371,41 @@ final class Policies {
         }
     }
 
+    static final class LifespanImpl extends Base implements Lifespan {
+        private static final long serialVersionUID = 1L;
+        final long duration;
+
+        LifespanImpl(ServiceEnvironment env, long duration) {
+            super(env);
+            this.duration = duration;
+        }
+
+        @Override
+        Class<? extends QosPolicy> id() {
+            return Lifespan.class;
+        }
+
+        @Override
+        List<Object> state() {
+            return List.of(duration);
+        }
+
+        @Override
+        public Duration getDuration() {
+            return duration(env, duration);
+        }
+
+        @Override
+        public Lifespan withDuration(Duration d) {
+            return new LifespanImpl(env, DurationImpl.nanos(d));
+        }
+
+        @Override
+        public Lifespan withDuration(long d, TimeUnit unit) {
+            return new LifespanImpl(env, DurationImpl.of(env, d, unit).nanos);
+        }
+    }
+
     static final class LivelinessImpl extends Base implements Liveliness {
         private static final long serialVersionUID = 1L;
         final Kind kind;
@@ -679,6 +715,11 @@ final class Policies {
         @Override
         public Deadline Deadline() {
             return new DeadlineImpl(env, DurationImpl.INFINITE);
+        }
+
+        @Override
+        public Lifespan Lifespan() {
+            return new LifespanImpl(env, DurationImpl.INFINITE);
         }
 
         @Override

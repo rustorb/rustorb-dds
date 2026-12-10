@@ -70,6 +70,9 @@ module DDS
 
       Deadline = value(:period)
 
+      # LIFESPAN: how long after its source timestamp a sample is given out.
+      Lifespan = value(:duration)
+
       module LivelinessKind
         AUTOMATIC = 0
         MANUAL_BY_PARTICIPANT = 1
@@ -235,7 +238,8 @@ module DDS
       policies [Reliability, :reliability], [History, :history], [ResourceLimits, :resource_limits],
                [Durability, :durability], [Deadline, :deadline], [Liveliness, :liveliness],
                [UserData, :user_data], [DataRepresentation, :data_representation],
-               [WriterDataLifecycle, :writer_data_lifecycle], [DurabilityService, :durability_service]
+               [WriterDataLifecycle, :writer_data_lifecycle], [DurabilityService, :durability_service],
+               [Lifespan, :lifespan]
 
       def initialize
         h = Native.writer_qos_default
@@ -245,6 +249,7 @@ module DDS
           Core::Duration.new(*h[:service_cleanup_delay]), h[:service_history_kind], h[:service_history_depth],
           h[:service_max_samples], h[:service_max_instances], h[:service_max_samples_per_instance]
         )
+        p[Lifespan] = Lifespan.new(Core::Duration.new(*h[:lifespan_duration]))
         super(p)
       end
 
@@ -255,7 +260,8 @@ module DDS
           service_cleanup_delay: Core::Duration.of(ds.service_cleanup_delay).to_native,
           service_history_kind: ds.history_kind, service_history_depth: ds.history_depth,
           service_max_samples: ds.max_samples, service_max_instances: ds.max_instances,
-          service_max_samples_per_instance: ds.max_samples_per_instance
+          service_max_samples_per_instance: ds.max_samples_per_instance,
+          lifespan_duration: Core::Duration.of(lifespan.duration).to_native
         )
       end
     end

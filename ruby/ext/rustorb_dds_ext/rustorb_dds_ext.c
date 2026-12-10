@@ -1100,6 +1100,7 @@ static void writer_qos_in(VALUE h, rdds_writer_qos* q, qos_arrays* keep) {
   QI(q, h, service_max_samples);
   QI(q, h, service_max_instances);
   QI(q, h, service_max_samples_per_instance);
+  QD(q, h, lifespan_duration);
 }
 
 static void reader_qos_in(VALUE h, rdds_reader_qos* q, qos_arrays* keep) {
@@ -1173,6 +1174,7 @@ static VALUE native_writer_qos_default(VALUE self) {
   HSET(h, "service_max_samples", INT2NUM(q.service_max_samples));
   HSET(h, "service_max_instances", INT2NUM(q.service_max_instances));
   HSET(h, "service_max_samples_per_instance", INT2NUM(q.service_max_samples_per_instance));
+  HSET(h, "lifespan_duration", duration_out(q.lifespan_duration));
   return h;
 }
 

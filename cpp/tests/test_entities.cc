@@ -504,6 +504,32 @@ TEST(transient_samples_outlive_the_writer) {
   CHECK(got == std::vector<uint32_t>({2, 3}));
 }
 
+// LIFESPAN: a sample whose source timestamp is older than the lifespan
+// is not delivered.
+TEST(lifespan_drops_expired_samples) {
+  dds::pub::qos::DataWriterQos d;
+  CHECK(d.policy<policy::Lifespan>().duration().is_infinite());
+  auto dp = participant(78);
+  dds::topic::Topic<HelloWorld::Greeting> topic(dp, "short_lived");
+  dds::pub::Publisher pub(dp);
+  dds::sub::Subscriber sub(dp);
+  dds::pub::qos::DataWriterQos wq = reliable_writer(pub);
+  wq << policy::Lifespan(Duration(2));
+  dds::pub::DataWriter<HelloWorld::Greeting> writer(pub, topic, wq);
+  dds::sub::DataReader<HelloWorld::Greeting> reader(sub, topic, reliable_reader(sub));
+  CHECK(writer.wait_for_subscriptions(1, Duration(5)));
+  auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+                 .count();
+  // A source timestamp 10 s ago: expired before it arrives.
+  writer.write(HelloWorld::Greeting(1, "old"), dds::core::Time::from_millisecs(now - 10000));
+  writer.write(HelloWorld::Greeting(2, "new"));
+  writer.wait_for_acknowledgments(Duration(5));
+  std::vector<uint32_t> got;
+  for (const auto& s : reader.take()) got.push_back(s.data().index());
+  CHECK(got == std::vector<uint32_t>({2}));
+}
+
 // DDS Security from the PROPERTY of the DomainParticipantQos: the two
 // participants authenticate each other, and a protected topic (Square*
 // in the governance) goes encrypted.

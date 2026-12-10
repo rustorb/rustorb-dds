@@ -25,7 +25,8 @@ namespace Omg.Dds.Pub
         UserData UserData,
         DataRepresentation DataRepresentation,
         WriterDataLifecycle WriterDataLifecycle,
-        DurabilityService DurabilityService)
+        DurabilityService DurabilityService,
+        Lifespan Lifespan)
     {
         /// <summary>rustorb-dds's default (rdds_writer_qos_default).</summary>
         public static unsafe DataWriterQos Default
@@ -47,7 +48,8 @@ namespace Omg.Dds.Pub
                     new WriterDataLifecycle(q.autodispose_unregistered_instances != 0),
                     new DurabilityService(Duration.Of(q.service_cleanup_delay), (HistoryKind)q.service_history_kind,
                         q.service_history_depth, q.service_max_samples, q.service_max_instances,
-                        q.service_max_samples_per_instance));
+                        q.service_max_samples_per_instance),
+                    new Lifespan(Duration.Of(q.lifespan_duration)));
             }
         }
 
@@ -82,6 +84,7 @@ namespace Omg.Dds.Pub
                     service_max_samples = DurabilityService.MaxSamples,
                     service_max_instances = DurabilityService.MaxInstances,
                     service_max_samples_per_instance = DurabilityService.MaxSamplesPerInstance,
+                    lifespan_duration = Lifespan.Duration.Native,
                 };
                 return f(&q);
             }

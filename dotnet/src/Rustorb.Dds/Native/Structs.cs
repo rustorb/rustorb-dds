@@ -58,6 +58,7 @@ internal struct RddsWriterQos
     internal int service_max_samples;
     internal int service_max_instances;
     internal int service_max_samples_per_instance;
+    internal RddsDuration lifespan_duration;
 }
 
 [StructLayout(LayoutKind.Sequential)]

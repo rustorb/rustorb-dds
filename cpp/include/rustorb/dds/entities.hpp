@@ -122,6 +122,7 @@ inline void to_c(const ::dds::pub::qos::DataWriterQos& q, rdds_writer_qos& c) {
   c.service_max_samples = ds.max_samples();
   c.service_max_instances = ds.max_instances();
   c.service_max_samples_per_instance = ds.max_samples_per_instance();
+  c.lifespan_duration = q.policy<p::Lifespan>().duration().c();
 }
 
 inline void to_c(const ::dds::sub::qos::DataReaderQos& q, rdds_reader_qos& c) {

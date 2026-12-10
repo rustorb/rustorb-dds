@@ -14,7 +14,7 @@ namespace Rustorb.Dds.Native;
 internal static class Library
 {
     /// <summary>The ABI version this binding was written for (RDDS_ABI_VERSION).</summary>
-    internal const uint ABI_VERSION = 1;
+    internal const uint ABI_VERSION = 2;
 
 #pragma warning disable CA2255 // the resolver must be set before the first P/Invoke
     [ModuleInitializer]

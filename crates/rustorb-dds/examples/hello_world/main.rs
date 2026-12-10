@@ -7,8 +7,8 @@
 //! `HelloWorld::Greeting`. The full form, used by `interop/run.sh`:
 //!
 //! ```text
-//! hello_world pub <domain> <count> <interval_ms> [best_effort|reliable|transient_local|transient|persistent|filtered [size]]
-//! hello_world sub <domain> <count> <timeout_s> [best_effort|reliable|transient_local|transient|filtered [size]]
+//! hello_world pub <domain> <count> <interval_ms> [best_effort|reliable|transient_local|transient|persistent|filtered|lifespan [size]]
+//! hello_world sub <domain> <count> <timeout_s> [best_effort|reliable|transient_local|transient|filtered|lifespan [size]]
 //! ```
 //!
 //! The publisher waits for a subscriber, then writes `count` samples. The
@@ -38,6 +38,14 @@
 //! topic, `index > %0 AND message LIKE 'Hello%'` with `count / 2` for
 //! `%0`: of the `count` samples sent, it must get those after the first
 //! `count / 2`, in order, and no others.
+//!
+//! `lifespan` is `transient_local` with a LIFESPAN of 1 s on the
+//! writer, and three batches of `count` samples. The publisher writes
+//! the first at once, before the subscriber's reader exists (they expire
+//! before it comes); once matched, the second, which the subscriber does
+//! not take for 3 s (they expire in its reader); and 4 s later the
+//! third. The subscriber must get the third batch, in order, and none of
+//! the others.
 //!
 //! The message is "Hello, world!", or with `size`, `size` letters that
 //! depend on the index (`a` + (i + index) % 26 for the i-th), so that a
@@ -70,6 +78,9 @@ use rustorb_dds::{
     History, ParticipantConfig, Reliability, StatusMask, WaitSet, data_representation,
 };
 
+/// The LIFESPAN of the writer in the `lifespan` case.
+const LIFESPAN: Duration = Duration::from_secs(1);
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let role = args.get(1).map(String::as_str).unwrap_or("pub");
@@ -82,8 +93,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let domain = num(2, 0)? as u32;
     let count = num(3, 10)? as u32;
     let filtered = args.get(5).map(String::as_str) == Some("filtered");
+    let lifespan = args.get(5).map(String::as_str) == Some("lifespan");
     let durability = match args.get(5).map(String::as_str) {
-        Some("transient_local") => DurabilityKind::TransientLocal,
+        Some("transient_local" | "lifespan") => DurabilityKind::TransientLocal,
         Some("transient") => DurabilityKind::Transient,
         Some("persistent") => DurabilityKind::Persistent,
         _ => DurabilityKind::Volatile,
@@ -91,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (reliable, transient_local) = match args.get(5).map(String::as_str) {
         None | Some("best_effort") => (false, false),
         Some("reliable" | "filtered") => (true, false),
-        Some("transient_local" | "transient" | "persistent") => (true, true),
+        Some("transient_local" | "transient" | "persistent" | "lifespan") => (true, true),
         Some(other) => return Err(format!("unknown reliability {other:?}").into()),
     };
     // The samples outlive the writer.
@@ -149,6 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         history: History::KeepAll,
                         ..DurabilityService::default()
                     },
+                    lifespan: lifespan.then_some(LIFESPAN),
                     ..DataWriterQos::default()
                 }
             } else {
@@ -173,6 +186,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let writer = publisher
                 .create_datawriter_with_qos(first.as_ref().map_or(&topic, |f| &f.1), qos.clone())?;
+            let write = |from: u32| -> Result<(), Error> {
+                for index in from..from + count {
+                    let g = Greeting {
+                        index,
+                        message: message(index),
+                    };
+                    writer.write(&g)?;
+                    println!("rustorb-dds: sent {index}");
+                }
+                Ok(())
+            };
+            if lifespan {
+                write(1)?;
+                println!("rustorb-dds: waiting for a subscriber...");
+                while !writer.wait_for_subscriptions(1, Duration::from_secs(1)) {}
+                std::thread::sleep(Duration::from_millis(500));
+                write(count + 1)?;
+                writer.wait_for_acknowledgments(Duration::from_secs(30))?;
+                std::thread::sleep(Duration::from_secs(4));
+                write(2 * count + 1)?;
+                writer.wait_for_acknowledgments(Duration::from_secs(30))?;
+                println!("rustorb-dds: all acknowledged");
+                return Ok(());
+            }
             if !transient_local {
                 println!("rustorb-dds: waiting for a subscriber...");
                 while !writer.wait_for_subscriptions(1, Duration::from_secs(1)) {}
@@ -231,8 +268,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Join late: what was written before must still come.
                 std::thread::sleep(Duration::from_secs(2));
             }
-            // With a filter, the first `skip` samples are not to come.
-            let skip = if filtered { count / 2 } else { 0 };
+            // With a filter, the first `skip` samples are not to come;
+            // with a lifespan, the first two batches.
+            let skip = if filtered {
+                count / 2
+            } else if lifespan {
+                2 * count
+            } else {
+                0
+            };
+            let count = if lifespan { 3 * count } else { count };
             let subscriber = participant.create_subscriber()?;
             let reader = if filtered {
                 let cft = participant.create_contentfilteredtopic(
@@ -249,6 +294,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             status.set_enabled_statuses(StatusMask::DATA_AVAILABLE);
             let waitset = WaitSet::new();
             waitset.attach_condition(&status)?;
+            if lifespan {
+                println!("rustorb-dds: waiting for a publisher...");
+                while !reader.wait_for_publications(1, Duration::from_secs(1)) {
+                    if Instant::now() > deadline {
+                        return Err("rustorb-dds: no publisher".into());
+                    }
+                }
+                // The second batch comes, and expires untaken.
+                std::thread::sleep(Duration::from_secs(3));
+            }
             println!("rustorb-dds: waiting for greetings...");
             let mut got = 0;
             let mut without_data = 0;

@@ -6,6 +6,26 @@ on the NuGet package (`Rustorb.Dds`) and the gem (`rustorb-dds`), have one
 version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 `python-v0.1.0`. See [docs/release.md](docs/release.md).
 
+## [Unreleased]
+
+### Added
+
+- LIFESPAN (#155) in the C ABI and the language bindings: `rdds_writer_qos`
+  has `lifespan_duration` (infinite by default), C++ and Java have the
+  policy `Lifespan` (writers and topics), .NET and Ruby `Lifespan`
+  (writers), Python `Qos(lifespan=...)` (writers).
+- Interop cases `-lifespan` with Cyclone DDS and Fast DDS, both ways: of
+  three batches, the first expires in the writer's history before the
+  reader comes, the second in the reader before it is taken.
+
+### Changed
+
+- The C ABI is at version 2 (`RDDS_ABI_VERSION`): `rdds_writer_qos` has a
+  new last field, `lifespan_duration`. The .NET and Ruby bindings refuse a
+  library of version 1.
+- interop/run.sh: past domain 200, the cases go on from domain 1, so that
+  their ports stay below the ephemeral ports (61000 and up in CI).
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

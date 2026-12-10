@@ -42,7 +42,7 @@ extern "C" {
 #endif
 
 /* The version of this ABI; compare with rdds_abi_version(). */
-#define RDDS_ABI_VERSION 1u
+#define RDDS_ABI_VERSION 2u
 
 uint32_t rdds_abi_version(void);
 
@@ -407,6 +407,9 @@ typedef struct rdds_writer_qos {
   int32_t service_max_samples;
   int32_t service_max_instances;
   int32_t service_max_samples_per_instance;
+  /* LIFESPAN: a sample is dropped once this long has passed since its
+   * source timestamp (ABI version 2). */
+  rdds_duration lifespan_duration;
 } rdds_writer_qos;
 
 typedef struct rdds_reader_qos {
