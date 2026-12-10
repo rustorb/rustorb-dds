@@ -419,6 +419,15 @@ impl std::fmt::Debug for Ephemeral {
     }
 }
 
+/// The SharedSecret of a DH key agreement: the SHA-256 of the agreed
+/// number as big-endian octets without the zeros it may start with, as
+/// Fast DDS (2.11) hashes it. Hashed as an octet string of the length of
+/// p instead, one handshake in 256 (the secret's first octet 0) gave the
+/// two sides different keys and they never matched (#167).
+fn dh_shared_secret(z: &BigUint) -> [u8; 32] {
+    Sha256::digest(z.to_bytes_be()).into()
+}
+
 impl Ephemeral {
     /// A new key and its public value as sent in `dh1` or `dh2` (8.3).
     fn new(k: KeyAgreement) -> (Self, Vec<u8>) {
@@ -460,11 +469,7 @@ impl Ephemeral {
                 if y <= one || y >= &p - &one || y.modpow(&hex_big(DH_Q), &p) != one {
                     return Err(Error::new("the peer's DH key is not in the group"));
                 }
-                // The secret as an octet string of the length of p.
-                let z = y.modpow(x, &p).to_bytes_be();
-                let mut padded = vec![0u8; 256 - z.len()];
-                padded.extend_from_slice(&z);
-                Ok(Sha256::digest(&padded).into())
+                Ok(dh_shared_secret(&y.modpow(x, &p)))
             }
         }
     }
@@ -874,4 +879,18 @@ impl Handshake {
 /// lower GUID.
 pub fn initiates(local: &[u8; 16], remote: &[u8; 16]) -> bool {
     local < remote
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dh_secret_is_hashed_without_its_leading_zeros() {
+        // 0x00ab...: a secret whose first octet would be 0 at the length
+        // of p is hashed from its first non-zero octet.
+        let z = BigUint::from_bytes_be(&[0, 0, 0xab, 0xcd]);
+        let want: [u8; 32] = Sha256::digest([0xab, 0xcd]).into();
+        assert_eq!(dh_shared_secret(&z), want);
+    }
 }

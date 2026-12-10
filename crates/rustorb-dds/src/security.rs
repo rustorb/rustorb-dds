@@ -386,6 +386,41 @@ struct State {
     /// left for the sender to send again (500 ms later). At most
     /// `MAX_EARLY` participants.
     early: HashMap<GuidPrefix, GenericMessage>,
+    /// When the peers not ready yet are next described on standard error
+    /// (`RUSTORB_DDS_SECURITY_LOG`).
+    summary_at: Option<Instant>,
+}
+
+/// How often the peers not ready yet are described.
+const SUMMARY_EVERY: Duration = Duration::from_secs(5);
+
+impl Peer {
+    /// Where the peer is on its way to being ready, for the log.
+    fn describe(&self) -> String {
+        let handshake = match (&self.authenticated, &self.handshake) {
+            (Some(_), _) => "authenticated".to_string(),
+            (None, Some(hs)) => format!("handshake at {}", hs.sent.class_id),
+            (None, None) => "no handshake".to_string(),
+        };
+        let volatile = match (&self.volatile_writer, &self.volatile_reader) {
+            (Some(w), _) => {
+                if w.is_all_acked() {
+                    "our tokens acknowledged"
+                } else {
+                    "our tokens not acknowledged"
+                }
+            }
+            _ => "no volatile endpoints",
+        };
+        format!(
+            "{handshake}, {volatile}, its participant tokens {}",
+            if self.participant.is_some() {
+                "in"
+            } else {
+                "not in"
+            }
+        )
+    }
 }
 
 /// At most this many participants' early handshake messages are kept.
@@ -602,6 +637,7 @@ impl Security {
                 revoked_certs: HashSet::new(),
                 stateless_frags: HashMap::new(),
                 early: HashMap::new(),
+                summary_at: None,
             }),
         })
     }
@@ -723,7 +759,17 @@ impl Security {
         );
         let local = Guid::new(self.prefix, EntityId::PARTICIPANT).to_bytes();
         let remote = Guid::new(p.guid_prefix, EntityId::PARTICIPANT).to_bytes();
-        if auth::initiates(&local, &remote) {
+        let initiates = auth::initiates(&local, &remote);
+        trace(&format!(
+            "discovered {}: {}",
+            prefix_text(&p.guid_prefix),
+            if initiates {
+                "sending it a handshake request"
+            } else {
+                "waiting for its handshake request"
+            }
+        ));
+        if initiates {
             let st = &mut *st;
             let hs = Handshake::request(&self.identity, &self.permissions_doc, &st.pdata, None);
             let token = hs.sent.clone();
@@ -860,6 +906,11 @@ impl Security {
                             .get_mut(&src)
                             .and_then(|p| p.volatile_reader.as_mut())
                         else {
+                            trace(&format!(
+                                "volatile message {} from {} before it is authenticated: dropped",
+                                d.writer_sn.0,
+                                prefix_text(&src)
+                            ));
                             continue;
                         };
                         reader.handle_data(Guid::new(src, d.writer_id), &d, r.timestamp)
@@ -932,7 +983,16 @@ impl Security {
         };
         let mut g = self.state();
         let st = &mut *g;
+        trace(&format!(
+            "handshake message {} from {}",
+            token.class_id,
+            prefix_text(&src)
+        ));
         let Some(peer) = st.peers.get_mut(&src) else {
+            trace(&format!(
+                "{} not discovered yet: its message kept for later",
+                prefix_text(&src)
+            ));
             if token.class_id == auth::REQUEST_CLASS
                 && !st.revoked.contains(&src)
                 && (st.early.len() < MAX_EARLY || st.early.contains_key(&src))
@@ -949,6 +1009,7 @@ impl Security {
                     && token.binary("challenge1") == hs.sent.binary("challenge1")
                 {
                     let resend = sent.clone();
+                    trace("the same request again: sending the reply again");
                     st.out
                         .extend(stateless_datagram(self.prefix, &peer.data, &resend));
                     return;
@@ -980,6 +1041,7 @@ impl Security {
                 // The same reply again: the final message was lost.
                 if peer.authenticated.is_some() {
                     if let Some((sent, ..)) = &peer.last_sent {
+                        trace("the same reply again: sending the final message again");
                         let resend = sent.clone();
                         st.out
                             .extend(stateless_datagram(self.prefix, &peer.data, &resend));
@@ -987,6 +1049,7 @@ impl Security {
                     return;
                 }
                 let Some(hs) = peer.handshake.as_mut() else {
+                    trace("a reply to no request of ours: ignored");
                     return;
                 };
                 match hs.process_reply(&self.identity, token) {
@@ -1010,9 +1073,11 @@ impl Security {
             }
             auth::FINAL_CLASS => {
                 if peer.authenticated.is_some() {
+                    trace("already authenticated: final message ignored");
                     return;
                 }
                 let Some(hs) = peer.handshake.as_ref() else {
+                    trace("a final message with no handshake of ours: ignored");
                     return;
                 };
                 match hs.process_final(token) {
@@ -1166,6 +1231,10 @@ impl Security {
             return;
         }
         peer.ready = true;
+        trace(&format!(
+            "{} ready: discovery goes on with it",
+            prefix_text(&src)
+        ));
         st.events
             .push(PeerEvent::Ready(Box::new(peer.data.clone())));
     }
@@ -1180,6 +1249,7 @@ impl Security {
         source_endpoint: Option<Guid>,
         tokens: Vec<DataHolder>,
     ) {
+        trace(&format!("sending {class} to {}", prefix_text(&dest)));
         st.volatile_sn += 1;
         let m = GenericMessage {
             message_identity: MessageIdentity {
@@ -1213,6 +1283,11 @@ impl Security {
         if m.destination_participant_guid != me && m.destination_participant_guid != [0; 16] {
             return;
         }
+        trace(&format!(
+            "{} from {}",
+            m.message_class_id,
+            prefix_text(&src)
+        ));
         let mut g = self.state();
         let st = &mut *g;
         match m.message_class_id.as_str() {
@@ -1803,6 +1878,11 @@ impl Security {
                 && *at <= now
                 && peer.authenticated.is_none()
             {
+                trace(&format!(
+                    "no answer from {}: sending {} again",
+                    prefix_text(&peer.data.guid_prefix),
+                    m.message_data.first().map_or("", |t| t.class_id.as_str())
+                ));
                 out.extend(stateless_datagram(self.prefix, &peer.data, m));
                 *wait = (*wait * 2).min(MAX_RESEND);
                 *at = now + *wait;
@@ -1813,6 +1893,18 @@ impl Security {
             }
             if let Some(r) = peer.volatile_reader.as_mut() {
                 out.extend(r.poll(now));
+            }
+        }
+        if tracing() && st.summary_at.is_none_or(|at| at <= now) {
+            st.summary_at = Some(now + SUMMARY_EVERY);
+            for (prefix, p) in &st.peers {
+                if !p.ready {
+                    trace(&format!(
+                        "{} not ready: {}",
+                        prefix_text(prefix),
+                        p.describe()
+                    ));
+                }
             }
         }
         (out, std::mem::take(&mut st.events))
@@ -2103,8 +2195,30 @@ fn prefix_text(p: &GuidPrefix) -> String {
 }
 
 fn stderr_log(s: &str) {
-    if std::env::var_os("RUSTORB_DDS_SECURITY_LOG").is_some() {
+    if tracing() {
         eprintln!("rustorb-dds security: {s}");
+    }
+}
+
+/// Whether `RUSTORB_DDS_SECURITY_LOG` is set.
+fn tracing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUSTORB_DDS_SECURITY_LOG").is_some())
+}
+
+/// Reports a step of the handshake or of the key exchange to standard
+/// error when `RUSTORB_DDS_SECURITY_LOG` is set, with the time, for
+/// finding out where a participant that never matches got stuck.
+fn trace(s: &str) {
+    if tracing() {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        eprintln!(
+            "rustorb-dds security: {}.{:03} {s}",
+            t.as_secs() % 100_000,
+            t.subsec_millis()
+        );
     }
 }
 

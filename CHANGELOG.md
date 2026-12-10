@@ -18,6 +18,15 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   three batches, the first expires in the writer's history before the
   reader comes, the second in the reader before it is taken.
 
+### Fixed
+
+- DDS Security: with the DH key agreement (`DH+MODP-2048-256`, which Fast
+  DDS asks for when it starts the handshake), the shared secret is now
+  hashed without the zero octets it may start with, as Fast DDS does. One
+  handshake in 256 gave the two sides different key exchange keys, and
+  they never matched (#167). A rustorb-dds of 0.5.0 or earlier and one of
+  this version disagree the same way in one DH handshake in 256.
+
 ### Changed
 
 - The C ABI is at version 2 (`RDDS_ABI_VERSION`): `rdds_writer_qos` has a
@@ -25,6 +34,9 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   library of version 1.
 - interop/run.sh: past domain 200, the cases go on from domain 1, so that
   their ports stay below the ephemeral ports (61000 and up in CI).
+- `RUSTORB_DDS_SECURITY_LOG` also traces the steps of each handshake and
+  key exchange on standard error, and every 5 s what a remote participant
+  not ready yet still lacks.
 
 ## [0.5.0] - 2026-12-08
 

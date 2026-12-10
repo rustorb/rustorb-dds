@@ -212,7 +212,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if !transient_local {
                 println!("rustorb-dds: waiting for a subscriber...");
-                while !writer.wait_for_subscriptions(1, Duration::from_secs(1)) {}
+                let mut waited = 0;
+                while !writer.wait_for_subscriptions(1, Duration::from_secs(1)) {
+                    waited += 1;
+                    if waited % 10 == 0 {
+                        // For a case that never matches: whether the
+                        // other participant was discovered at all.
+                        println!(
+                            "rustorb-dds: still waiting after {waited} s, {} participants discovered",
+                            participant.discovered_participants().len()
+                        );
+                    }
+                }
                 // Give the subscriber time to match this writer too.
                 std::thread::sleep(Duration::from_millis(500));
             }
@@ -312,9 +323,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match waitset.wait(left) {
                     Err(Error::Timeout) => {
                         let matched = reader.subscription_matched_status().current_count;
+                        let discovered = participant.discovered_participants().len();
                         return Err(format!(
                             "rustorb-dds: got {got} of {count} samples \
-                             ({without_data} without data, {matched} writers matched)"
+                             ({without_data} without data, {matched} writers matched, \
+                             {discovered} participants discovered)"
                         )
                         .into());
                     }
