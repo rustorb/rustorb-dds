@@ -89,6 +89,8 @@ class Qos:
       what is kept of a TRANSIENT or PERSISTENT writer once it is
       deleted; KEEP_LAST 1 by default.
     - ``deadline``: the period.
+    - ``lifespan`` (writers): a sample is no longer given out once this
+      long has passed since its source timestamp (None: infinite).
     - ``liveliness``: ``"automatic"`` (default),
       ``"manual_by_participant"``, ``"manual_by_topic"``;
       ``lease_duration`` (None: infinite).
@@ -116,6 +118,7 @@ class Qos:
     service_max_samples: typing.Optional[int] = None
     service_max_instances: typing.Optional[int] = None
     service_max_samples_per_instance: typing.Optional[int] = None
+    lifespan: typing.Optional[float] = None
 
     def _dict(self):
         return {k: v for k, v in dataclasses.asdict(self).items() if v is not None}

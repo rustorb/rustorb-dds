@@ -7,6 +7,7 @@ up), where binding fails with WSAEACCES."""
 import gc
 import os
 import threading
+import time
 
 import pytest
 
@@ -157,6 +158,16 @@ def test_transient_local_late_joiner():
         got += r.take()
         deadline -= 1
     assert sorted(s.data.index for s in got) == [0, 1, 2]
+
+
+def test_lifespan_drops_expired_samples():
+    lifespan = dds.Qos(reliability="reliable", history="keep_all", lifespan=2.0)
+    p, w, r = pair(26, writer_qos=lifespan)
+    # A source timestamp 10 s ago: expired before it arrives.
+    w.write(Shape(1, 1, "old"), time.time() - 10)
+    w.write(Shape(1, 2, "new"))
+    w.wait_for_acknowledgments(5.0)
+    assert [s.data.index for s in r.take()] == [2]
 
 
 def test_discover_topic_type():

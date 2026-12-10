@@ -1336,3 +1336,101 @@ fn persistent_writers_keep_files_where_the_property_says() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lifespan_drops_expired_samples() {
+    let inner = inner_type();
+    unsafe {
+        let mut wq = std::mem::zeroed::<RddsWriterQos>();
+        ok(rdds_writer_qos_default(&mut wq));
+        // Infinite by default.
+        assert_eq!(
+            (wq.lifespan_duration.sec, wq.lifespan_duration.nanosec),
+            (0x7fff_ffff, 0x7fff_ffff)
+        );
+        let mut p = null_mut();
+        ok(rdds_participant_new(
+            45,
+            null(),
+            PARTICIPANT_LOCALHOST,
+            &mut p,
+        ));
+        let mut topic = null_mut();
+        ok(rdds_participant_create_topic(
+            p,
+            c("short_lived").as_ptr(),
+            inner.0,
+            &mut topic,
+        ));
+        let mut publisher = null_mut();
+        ok(rdds_participant_create_publisher(p, null(), &mut publisher));
+        let mut subscriber = null_mut();
+        ok(rdds_participant_create_subscriber(
+            p,
+            null(),
+            &mut subscriber,
+        ));
+        wq.history_kind = 1;
+        wq.lifespan_duration = RddsDuration { sec: 2, nanosec: 0 };
+        let mut rq = std::mem::zeroed();
+        ok(rdds_reader_qos_default(&mut rq));
+        rq.reliability_kind = 1;
+        rq.history_kind = 1;
+        let mut r = null_mut();
+        ok(rdds_subscriber_create_reader(
+            subscriber,
+            topic,
+            &rq,
+            null(),
+            0,
+            &mut r,
+        ));
+        let mut w = null_mut();
+        ok(rdds_publisher_create_writer(
+            publisher,
+            topic,
+            &wq,
+            null(),
+            0,
+            &mut w,
+        ));
+        ok(rdds_writer_wait_for_subscriptions(w, 1, WAIT));
+
+        // Written with a source timestamp 10 s ago: expired already.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let old = RddsTime {
+            sec: (now.as_secs() - 10) as i32,
+            nanosec: now.subsec_nanos(),
+        };
+        let mut out = null_mut();
+        ok(rdds_out_new(&mut out));
+        rdds_out_int32(out, 1);
+        rdds_out_string(out, c"old".as_ptr(), 3);
+        ok(rdds_writer_write(w, out, &old));
+        rdds_out_release(out);
+        write_inner(w, 2, "new");
+        ok(rdds_writer_wait_for_acknowledgments(w, WAIT));
+
+        let mut samples = null_mut();
+        ok(rdds_reader_select(
+            r,
+            true,
+            -1,
+            3,
+            3,
+            7,
+            SELECT_ANY,
+            null(),
+            &mut samples,
+        ));
+        assert_eq!(rdds_samples_count(samples), 1);
+        let mut src = null_mut();
+        ok(rdds_samples_data(samples, 0, &mut src));
+        assert_eq!(rdds_in_int32(src), 2);
+        rdds_in_release(src);
+        rdds_samples_release(samples);
+        rdds_participant_release(p);
+    }
+}

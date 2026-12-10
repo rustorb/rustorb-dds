@@ -109,6 +109,18 @@ class Deadline {
   Duration period_;
 };
 
+// LIFESPAN: how long after its source timestamp a sample is given out.
+class Lifespan {
+ public:
+  explicit Lifespan(const Duration& duration = Duration::infinite()) : duration_(duration) {}
+  const Duration& duration() const { return duration_; }
+  Lifespan& duration(const Duration& d) { duration_ = d; return *this; }
+  friend bool operator==(const Lifespan& a, const Lifespan& b) { return a.duration_ == b.duration_; }
+
+ private:
+  Duration duration_;
+};
+
 struct LivelinessKind {
   enum Type {
     AUTOMATIC = RDDS_AUTOMATIC_LIVELINESS_QOS,
@@ -384,6 +396,7 @@ RUSTORB_DDS_POLICY_ID(Partition, 10)
 RUSTORB_DDS_POLICY_ID(History, 13)
 RUSTORB_DDS_POLICY_ID(ResourceLimits, 14)
 RUSTORB_DDS_POLICY_ID(WriterDataLifecycle, 16)
+RUSTORB_DDS_POLICY_ID(Lifespan, 21)
 RUSTORB_DDS_POLICY_ID(DurabilityService, 22)
 RUSTORB_DDS_POLICY_ID(DataRepresentation, 23)
 RUSTORB_DDS_POLICY_ID(TypeConsistencyEnforcement, 24)
@@ -437,7 +450,7 @@ class TopicQos
           TopicQos, ::dds::core::policy::Reliability, ::dds::core::policy::History,
           ::dds::core::policy::Durability, ::dds::core::policy::Deadline,
           ::dds::core::policy::Liveliness, ::dds::core::policy::ResourceLimits,
-          ::dds::core::policy::DataRepresentation> {};
+          ::dds::core::policy::DataRepresentation, ::dds::core::policy::Lifespan> {};
 }  // namespace qos
 }  // namespace topic
 
@@ -453,7 +466,8 @@ class DataWriterQos
           ::dds::core::policy::Durability, ::dds::core::policy::Deadline,
           ::dds::core::policy::Liveliness, ::dds::core::policy::ResourceLimits,
           ::dds::core::policy::UserData, ::dds::core::policy::DataRepresentation,
-          ::dds::core::policy::WriterDataLifecycle, ::dds::core::policy::DurabilityService> {
+          ::dds::core::policy::WriterDataLifecycle, ::dds::core::policy::DurabilityService,
+          ::dds::core::policy::Lifespan> {
  public:
   // The defaults of rustorb-dds (RELIABLE, KEEP_LAST 1...).
   DataWriterQos() {
@@ -479,6 +493,7 @@ class DataWriterQos
     policy(t.policy<p::Liveliness>());
     policy(t.policy<p::ResourceLimits>());
     policy(t.policy<p::DataRepresentation>());
+    policy(t.policy<p::Lifespan>());
     return *this;
   }
 };

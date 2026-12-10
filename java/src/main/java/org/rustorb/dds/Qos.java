@@ -29,6 +29,7 @@ import org.omg.dds.core.policy.Deadline;
 import org.omg.dds.core.policy.Durability;
 import org.omg.dds.core.policy.DurabilityService;
 import org.omg.dds.core.policy.History;
+import org.omg.dds.core.policy.Lifespan;
 import org.omg.dds.core.policy.Liveliness;
 import org.omg.dds.core.policy.Partition;
 import org.omg.dds.core.policy.PolicyFactory;
@@ -260,7 +261,8 @@ final class Qos {
     static final long SERVICE_MAX_SAMPLES = 108;
     static final long SERVICE_MAX_INSTANCES = 112;
     static final long SERVICE_MAX_SAMPLES_PER_INSTANCE = 116;
-    static final long WRITER_QOS_SIZE = 120;
+    static final long LIFESPAN_DURATION = 120;
+    static final long WRITER_QOS_SIZE = 128;
     static final long READER_QOS_SIZE = 104;
 
     /** The endpoint policies of an rdds_writer_qos / rdds_reader_qos. */
@@ -349,6 +351,7 @@ final class Qos {
                         History.Kind.values()[s.get(JAVA_INT, SERVICE_HISTORY_KIND)],
                         s.get(JAVA_INT, SERVICE_HISTORY_DEPTH), s.get(JAVA_INT, SERVICE_MAX_SAMPLES),
                         s.get(JAVA_INT, SERVICE_MAX_INSTANCES), s.get(JAVA_INT, SERVICE_MAX_SAMPLES_PER_INSTANCE)));
+                put(m, new Policies.LifespanImpl(env, DurationImpl.get(s, LIFESPAN_DURATION)));
                 return new WriterQos(env, m);
             } catch (Throwable t) {
                 throw Library.rethrow(t);
@@ -394,6 +397,7 @@ final class Qos {
             s.set(JAVA_INT, SERVICE_MAX_SAMPLES, ds.getMaxSamples());
             s.set(JAVA_INT, SERVICE_MAX_INSTANCES, ds.getMaxInstances());
             s.set(JAVA_INT, SERVICE_MAX_SAMPLES_PER_INSTANCE, ds.getMaxSamplesPerInstance());
+            DurationImpl.put(s.asSlice(LIFESPAN_DURATION, 8), DurationImpl.nanos(getLifespan().getDuration()));
             return s;
         }
 
@@ -405,6 +409,11 @@ final class Qos {
         @Override
         public DurabilityService getDurabilityService() {
             return get(DurabilityService.class);
+        }
+
+        @Override
+        public Lifespan getLifespan() {
+            return get(Lifespan.class);
         }
 
         @Override
@@ -557,6 +566,7 @@ final class Qos {
             Map<Class<? extends QosPolicy.ForTopic>, QosPolicy.ForTopic> m = new LinkedHashMap<>();
             m.put(Durability.class, r.getDurability());
             m.put(Deadline.class, r.getDeadline());
+            m.put(Lifespan.class, w.getLifespan());
             m.put(Liveliness.class, r.getLiveliness());
             m.put(Reliability.class, w.getReliability().withBestEffort());
             m.put(History.class, r.getHistory());
@@ -578,6 +588,11 @@ final class Qos {
         @Override
         public Deadline getDeadline() {
             return get(Deadline.class);
+        }
+
+        @Override
+        public Lifespan getLifespan() {
+            return get(Lifespan.class);
         }
 
         @Override

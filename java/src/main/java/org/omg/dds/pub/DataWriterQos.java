@@ -11,6 +11,7 @@ import org.omg.dds.core.policy.Deadline;
 import org.omg.dds.core.policy.Durability;
 import org.omg.dds.core.policy.DurabilityService;
 import org.omg.dds.core.policy.History;
+import org.omg.dds.core.policy.Lifespan;
 import org.omg.dds.core.policy.Liveliness;
 import org.omg.dds.core.policy.QosPolicy;
 import org.omg.dds.core.policy.Reliability;
@@ -25,6 +26,8 @@ public interface DataWriterQos extends EntityQos<QosPolicy.ForDataWriter> {
     public DurabilityService getDurabilityService();
 
     public Deadline getDeadline();
+
+    public Lifespan getLifespan();
 
     public Liveliness getLiveliness();
 

@@ -1,8 +1,8 @@
 // Hello world publisher and subscriber for Fast DDS, written against its
 // public C++ API only. Used by interop/run.sh.
 //
-//   hello pub <domain> <count> <interval_ms> [best_effort|reliable|transient_local|filtered [size]]
-//   hello sub <domain> <count> <timeout_s> [best_effort|reliable|transient_local|filtered [size]]
+//   hello pub <domain> <count> <interval_ms> [best_effort|reliable|transient_local|filtered|lifespan [size]]
+//   hello sub <domain> <count> <timeout_s> [best_effort|reliable|transient_local|filtered|lifespan [size]]
 //
 // The publisher waits for a matched reader, then writes <count> samples.
 // The subscriber exits with 0 after <count> valid samples, with 1 on
@@ -15,6 +15,20 @@
 // transient_local is reliable and TRANSIENT_LOCAL: the publisher writes at
 // once, before any subscriber is there, then waits for one and for its
 // acknowledgments; the subscriber creates its reader two seconds late.
+//
+// lifespan is transient_local with a LIFESPAN of 1 s on the writer, and
+// three batches of <count> samples. The publisher writes the first at
+// once, before the subscriber's reader exists (they expire before it
+// comes); once matched, the second, which the subscriber does not take for
+// 3 s (they expire in its reader); and 4 s later the third. The subscriber
+// must get the third batch, in order, and none of the others. Two
+// things of Fast DDS 2.11 seen in this case, also between two Fast DDS
+// programs: its writer stops sending to a reader once samples that reader
+// has not acknowledged yet expire (so the writer here sends HEARTBEATs
+// every 200 ms instead of 3 s, to have them acknowledged first), and its
+// reader gives out samples that expired in it. So the Fast DDS subscriber
+// takes the second batch if it comes, and checks only that the first
+// does not and that the third does, whole and in order.
 //
 // filtered is reliable, and the subscriber reads a ContentFilteredTopic,
 // "index > %0 AND message LIKE 'Hello%'" with <count> / 2 for %0: it must
@@ -55,6 +69,7 @@ static const char* MESSAGE = "Hello, world!";
 static bool reliable = false;
 static bool transient_local = false;
 static bool filtered = false;
+static bool lifespan = false;
 
 static void wait_for_reader(DataWriter* writer)
 {
@@ -81,6 +96,51 @@ static std::string message(uint32_t index)
     return m;
 }
 
+// Writes samples from .. from + count - 1 at once.
+static bool write_batch(DataWriter* writer, int from, int count)
+{
+    for (int i = from; i < from + count; i++) {
+        HelloWorld::Greeting g;
+        g.index(static_cast<uint32_t>(i));
+        g.message(message(static_cast<uint32_t>(i)));
+        if (!writer->write(&g)) {
+            std::fprintf(stderr, "fastdds: write failed\n");
+            return false;
+        }
+        std::printf("fastdds: sent %d\n", i);
+        std::fflush(stdout);
+    }
+    return true;
+}
+
+static bool wait_for_acks(DataWriter* writer)
+{
+    if (writer->wait_for_acknowledgments(eprosima::fastrtps::Duration_t(30, 0)) != ReturnCode_t::RETCODE_OK) {
+        std::fprintf(stderr, "fastdds: wait_for_acknowledgments failed\n");
+        return false;
+    }
+    return true;
+}
+
+// The three batches of the lifespan case.
+static int publish_batches(DataWriter* writer, int count)
+{
+    if (!write_batch(writer, 1, count)) {
+        return 1;
+    }
+    wait_for_reader(writer);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    if (!write_batch(writer, count + 1, count) || !wait_for_acks(writer)) {
+        return 1;
+    }
+    std::this_thread::sleep_for(std::chrono::seconds(4));
+    if (!write_batch(writer, 2 * count + 1, count) || !wait_for_acks(writer)) {
+        return 1;
+    }
+    std::printf("fastdds: all acknowledged\n");
+    return 0;
+}
+
 static int publish(DomainParticipant* pp, Topic* topic, int count, int interval_ms)
 {
     Publisher* pub = pp->create_publisher(PUBLISHER_QOS_DEFAULT);
@@ -92,10 +152,17 @@ static int publish(DomainParticipant* pp, Topic* topic, int count, int interval_
         qos.reliability().kind = BEST_EFFORT_RELIABILITY_QOS;
     }
     qos.durability().kind = transient_local ? TRANSIENT_LOCAL_DURABILITY_QOS : VOLATILE_DURABILITY_QOS;
+    if (lifespan) {
+        qos.lifespan().duration = eprosima::fastrtps::Duration_t(1, 0);
+        qos.reliable_writer_qos().times.heartbeatPeriod = eprosima::fastrtps::Duration_t(0, 200000000);
+    }
     DataWriter* writer = pub->create_datawriter(topic, qos);
     if (writer == nullptr) {
         std::fprintf(stderr, "fastdds: create_datawriter failed\n");
         return 1;
+    }
+    if (lifespan) {
+        return publish_batches(writer, count);
     }
     if (!transient_local) {
         wait_for_reader(writer);
@@ -138,8 +205,12 @@ static int subscribe(DomainParticipant* pp, Topic* topic, int count, int timeout
     if (transient_local) {
         std::this_thread::sleep_for(std::chrono::seconds(2)); // join late
     }
-    // With a filter, the first `skip` samples are not to come.
-    int skip = filtered ? count / 2 : 0;
+    // With a filter, the first `skip` samples are not to come; with a
+    // lifespan, the first two batches.
+    int skip = filtered ? count / 2 : lifespan ? 2 * count : 0;
+    if (lifespan) {
+        count = 3 * count;
+    }
     TopicDescription* description = topic;
     if (filtered) {
         description = pp->create_contentfilteredtopic(
@@ -157,6 +228,22 @@ static int subscribe(DomainParticipant* pp, Topic* topic, int count, int timeout
     }
     int got = 0;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
+    if (lifespan) {
+        for (;;) {
+            SubscriptionMatchedStatus st;
+            reader->get_subscription_matched_status(st);
+            if (st.current_count > 0) {
+                break;
+            }
+            if (std::chrono::steady_clock::now() > deadline) {
+                std::fprintf(stderr, "fastdds: no publisher\n");
+                return 1;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        // The second batch comes, and expires untaken.
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+    }
     while (got < count - skip && std::chrono::steady_clock::now() < deadline) {
         HelloWorld::Greeting g;
         SampleInfo info;
@@ -171,6 +258,10 @@ static int subscribe(DomainParticipant* pp, Topic* topic, int count, int timeout
             }
             std::printf("fastdds: received %u\n", g.index());
             std::fflush(stdout);
+            if (lifespan && g.index() > static_cast<uint32_t>(count / 3) && g.index() <= static_cast<uint32_t>(skip) &&
+                got == 0) {
+                continue; // the second batch, which Fast DDS does not expire
+            }
             got++;
             if (reliable && g.index() != static_cast<uint32_t>(got + skip)) {
                 std::fprintf(stderr, "fastdds: expected %d, got %u\n", got + skip, g.index());
@@ -196,11 +287,12 @@ int main(int argc, char** argv)
     }
     if (argc < 5 || argc > 7) {
         std::fprintf(stderr,
-                     "usage: %s pub|sub <domain> <count> <interval_ms|timeout_s> [best_effort|reliable|transient_local [size]]\n",
+                     "usage: %s pub|sub <domain> <count> <interval_ms|timeout_s> [best_effort|reliable|transient_local|filtered|lifespan [size]]\n",
                      argv[0]);
         return 2;
     }
-    transient_local = argc >= 6 && std::string(argv[5]) == "transient_local";
+    lifespan = argc >= 6 && std::string(argv[5]) == "lifespan";
+    transient_local = lifespan || (argc >= 6 && std::string(argv[5]) == "transient_local");
     filtered = argc >= 6 && std::string(argv[5]) == "filtered";
     reliable = transient_local || filtered || (argc >= 6 && std::string(argv[5]) == "reliable");
     if (argc == 7) {

@@ -3211,10 +3211,10 @@ impl DomainParticipant {
     pub fn with_config(config: ParticipantConfig) -> Result<Self> {
         let domain_id = config.udp.domain_id;
         let direct: Direct = Arc::new(RwLock::new(None));
-        let (transport, incoming) =
-            UdpTransport::open_with(&config.udp, Some(user_handler(&direct)))?;
         #[allow(unused_mut)]
         let mut prefix = GuidPrefix::generate(VENDOR_ID);
+        // Security first: a participant that may not join the domain is
+        // refused before it opens any socket.
         #[cfg(feature = "security")]
         let security = match &config.security {
             Some(c) => {
@@ -3230,6 +3230,8 @@ impl DomainParticipant {
             }
             None => None,
         };
+        let (transport, incoming) =
+            UdpTransport::open_with(&config.udp, Some(user_handler(&direct)))?;
         #[cfg(feature = "security")]
         let psk_kind = match (&security, &config.psk) {
             (Some(s), psk) => {

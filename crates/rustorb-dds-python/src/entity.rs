@@ -201,6 +201,9 @@ fn writer_qos(d: Option<&Bound<'_, PyDict>>) -> PyResult<DataWriterQos> {
         deadline: c.deadline,
         liveliness: c.liveliness,
         user_data: c.user_data,
+        lifespan: get(d, "lifespan")?
+            .map(|v| v.extract::<f64>().and_then(secs))
+            .transpose()?,
         ..DataWriterQos::default()
     };
     if !c.data_representation.is_empty() {

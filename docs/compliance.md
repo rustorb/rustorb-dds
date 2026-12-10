@@ -68,7 +68,7 @@ DCPS の API は Rust の `rustorb-dds` にあり、C ABI（[c-abi.md](c-abi.md)
 | READER_DATA_LIFECYCLE | ❌ | |
 | OWNERSHIP、OWNERSHIP_STRENGTH | ❌ | すべて SHARED として振る舞う |
 | DESTINATION_ORDER | ❌ | BY_RECEPTION_TIMESTAMP として振る舞う |
-| LIFESPAN | ✅ | writer の履歴と reader の両方で、source timestamp + lifespan を過ぎた標本を捨てる（#155）。データのない標本（dispose、unregister）は対象外。PERSISTENT の writer のファイルからは消さない。C ABI と各言語のバインディングの QoS にはまだない |
+| LIFESPAN | ✅ | writer の履歴と reader の両方で、source timestamp + lifespan を過ぎた標本を捨てる（#155）。データのない標本（dispose、unregister）は対象外。PERSISTENT の writer のファイルからは消さない。C ABI（`rdds_writer_qos` の `lifespan_duration`）と C++・Java・Python・.NET・Ruby の QoS にもある。Cyclone DDS・Fast DDS と両方向の interop ケース（`-lifespan`）がある |
 | LATENCY_BUDGET、TRANSPORT_PRIORITY | ❌ | |
 | TIME_BASED_FILTER | ❌ | |
 | PRESENTATION | ❌ | |

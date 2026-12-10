@@ -295,7 +295,11 @@ run_case() {
   while [ "$1" != "--" ]; do pub+=("$1"); shift; done
   shift
   sub=("$@")
+  # A domain of its own for each case. Past 200, back to 1: the ports of
+  # domains above that (7400 + 250 * domain and up) reach the ephemeral
+  # ports, which CI puts from 61000 up.
   DOMAIN=$((DOMAIN + 1))
+  [ "$DOMAIN" -gt 200 ] && DOMAIN=1
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
   local dir=$OUT/$name
   rm -rf "$dir"; mkdir -p "$dir"
@@ -405,6 +409,18 @@ for peer in "${PEERS[@]}"; do
   run_case "rustorb-to-$peer-transient-local" \
     "$RUST" pub @D@ "$RELIABLE" 0 transient_local -- \
     timeout $((TIMEOUT + 5)) "$P" sub @D@ "$RELIABLE" "$TIMEOUT" transient_local
+  # LIFESPAN (rustorb-dds#155): of three batches, the first expires in
+  # the writer's history before the reader comes, the second in the
+  # reader before it is taken; only the third must arrive. The OpenDDS
+  # peer has no lifespan case.
+  if [ "$peer" != opendds ]; then
+    run_case "$peer-to-rustorb-lifespan" \
+      "$P" pub @D@ 10 0 lifespan -- \
+      timeout $((TIMEOUT + 5)) "$RUST" sub @D@ 10 "$TIMEOUT" lifespan
+    run_case "rustorb-to-$peer-lifespan" \
+      "$RUST" pub @D@ 10 0 lifespan -- \
+      timeout $((TIMEOUT + 5)) "$P" sub @D@ 10 "$TIMEOUT" lifespan
+  fi
   # TRANSIENT: the rustorb-dds writer is deleted once it has written,
   # and its participant keeps the samples for the late reader.
   # PERSISTENT: they go through a file, from the writer of a first

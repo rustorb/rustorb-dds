@@ -331,6 +331,19 @@ class TestEntities < Minitest::Test
     assert_equal [2, 3], got
   end
 
+  def test_lifespan_drops_expired_samples
+    assert DDS::Pub::DataWriterQos.new.lifespan.duration.infinite?
+    t = topic("short_lived")
+    writer = DDS::Pub::DataWriter.new(pub, t, reliable_writer << Lifespan.new(2))
+    reader = DDS::Sub::DataReader.new(sub, t, reliable_reader)
+    writer.wait_for_subscriptions(1, TEN_SECONDS)
+    # A source timestamp 10 s ago: expired before it arrives.
+    writer.write(greeting(1, "old"), ::Time.now - 10)
+    writer.write(greeting(2, "new"))
+    writer.wait_for_acknowledgments(TEN_SECONDS)
+    assert_equal [2], reader.take_data.map(&:index)
+  end
+
   def test_conditions_and_wait_sets
     t = topic("waited")
     writer = DDS::Pub::DataWriter.new(pub, t, reliable_writer)

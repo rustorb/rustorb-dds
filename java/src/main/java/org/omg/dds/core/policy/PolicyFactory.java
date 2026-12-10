@@ -20,6 +20,8 @@ public abstract class PolicyFactory implements DDSObject {
 
     public abstract Deadline Deadline();
 
+    public abstract Lifespan Lifespan();
+
     public abstract Liveliness Liveliness();
 
     public abstract History History();
