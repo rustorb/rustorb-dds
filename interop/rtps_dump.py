@@ -65,7 +65,17 @@ def show_trace(dom, sport, dport, vendor, prefix, sid, flags, body):
         reader, writer, rest = body[4:8], body[8:12], body[12:]
     else:
         reader, writer, rest = body[0:4], body[4:8], body[8:]
-    if sid == 0x15 and writer.hex() in ("000003c2", "000004c2"):
+    if sid == 0x15 and writer.hex() in ("000100c2", "ff0101c2"):
+        print(f"{STAMP[0]}domain {dom} {sport}->{dport} vendor {vendor} prefix {prefix} SPDP"
+              f" {writer.hex()} sn {sn(rest, e)}")
+        return
+    if sid == 0x15 and writer.hex() == "000201c3":
+        # A handshake message (DDS Security 1.2, 7.4.3.5): its class.
+        text = re.findall(rb"DDS:Auth:[\x20-\x7e]+", bytes(rest))
+        print(f"{STAMP[0]}domain {dom} {sport}->{dport} vendor {vendor} prefix {prefix} HANDSHAKE"
+              f" sn {sn(rest, e)} " + " ".join(t.decode() for t in text[:1]))
+        return
+    if sid == 0x15 and writer.hex() in ("000003c2", "000004c2", "ff0003c2", "ff0004c2"):
         # An endpoint's announcement: its text (topic, type, USER_DATA).
         text = re.findall(rb"[\x20-\x7e]{4,}", bytes(rest))
         print(f"domain {dom} {sport}->{dport} vendor {vendor} prefix {prefix} SEDP"
@@ -74,8 +84,11 @@ def show_trace(dom, sport, dport, vendor, prefix, sid, flags, body):
     # TypeLookup (DDS-XTypes 1.3, 7.6.3.3.4): its requests and replies.
     typelookup = writer.hex() in ("000300c3", "000301c3") or reader.hex() in (
         "000300c4", "000301c4")
+    # The volatile message secure endpoints (the key exchange): what of
+    # them is protected shows as SEC lines instead.
+    volatile = writer.hex() == "ff0202c3" or reader.hex() == "ff0202c4"
     if (writer[3] & 0xC0 == 0xC0 and (reader[3] & 0xC0 == 0xC0 or reader == bytes(4))
-            and not typelookup):
+            and not typelookup and not volatile):
         return
     what = {0x06: "ACKNACK", 0x07: "HEARTBEAT", 0x08: "GAP", 0x12: "NACK_FRAG",
             0x13: "HEARTBEAT_FRAG", 0x15: "DATA", 0x16: "DATA_FRAG"}[sid]
@@ -138,7 +151,14 @@ def main():
             le = flags & 1
             n = struct.unpack("<H" if le else ">H", u[at + 2:at + 4])[0]
             body = u[at + 4:at + 4 + n] if n else u[at + 4:]
-            if trace and sid in (0x06, 0x07, 0x08, 0x12, 0x13, 0x15, 0x16) and len(body) >= 8:
+            if trace and sid in (0x30, 0x31, 0x32, 0x33, 0x34):
+                # SEC_BODY, SEC_PREFIX, SEC_POSTFIX, SRTPS_PREFIX and
+                # SRTPS_POSTFIX (DDS Security 1.2, 7.3.6): what they wrap
+                # cannot be read.
+                if sid in (0x31, 0x33):
+                    print(f"{STAMP[0]}domain {dom} {sport}->{dport} vendor {vendor} prefix {prefix}"
+                          f" {'SEC' if sid == 0x31 else 'SRTPS'} len {len(u)}")
+            elif trace and sid in (0x06, 0x07, 0x08, 0x12, 0x13, 0x15, 0x16) and len(body) >= 8:
                 try:
                     show_trace(dom, sport, dport, vendor, prefix, sid, flags, body)
                 except struct.error:  # cut short by the capture's snaplen
