@@ -12,7 +12,10 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 - The example `ros2_typelookup` and the TypeLookup cases of
   interop/ros2.sh (`TYPELOOKUP_RMWS`), run with ROS 2 Lyrical (Fast DDS
-  3.6) in the new CI job `ros2-lyrical` (#159).
+  3.6) in the new CI job `ros2-lyrical` (#159). For Lyrical, whose demo
+  talker and listener use `example_interfaces/msg/String`, the `ros2`
+  and `ros2_node` examples take the type of `/chatter` from
+  `ROS2_STRING_TYPE`, which interop/ros2.sh sets.
 - LIFESPAN (#155) in the C ABI and the language bindings: `rdds_writer_qos`
   has `lifespan_duration` (infinite by default), C++ and Java have the
   policy `Lifespan` (writers and topics), .NET and Ruby `Lifespan`

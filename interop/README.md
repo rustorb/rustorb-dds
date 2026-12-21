@@ -478,6 +478,12 @@ CI job `ros2-lyrical` runs the script with them in the image
 `ros:lyrical-ros-base`. What Fast DDS 3.6 (rmw_fastrtps_cpp 9.4.10)
 does, seen from outside:
 
+- Lyrical's demo talker and listener use `example_interfaces/msg/String`
+  (`example_interfaces::msg::dds_::String_`), not `std_msgs/msg/String`.
+  ros2.sh then has the examples use that type (`ROS2_STRING_TYPE`), for
+  the cases that run them against the demo nodes. The TypeLookup cases
+  keep the name `std_msgs::msg::dds_::String_`: with TypeObjects, the
+  names of the types do not need to be the same.
 - Its endpoints carry a TypeInformation; the types are FINAL. A
   rustorb-dds type of the same shape has the same TypeIdentifiers, and
   the endpoints match with no TypeLookup.
@@ -525,7 +531,7 @@ What a ROS 2 (Jazzy) node puts on DDS, seen from outside (with
 | 2026-11-03 | rustorb-dds#21 | Jazzy, rmw_fastrtps_cpp 8.4.4 (Fast DDS 2.14.6), `osrf/ros:jazzy-desktop` | both cases pass |
 | 2026-11-03 | rustorb-dds#21 | Jazzy, rmw_fastrtps_cpp 8.4.4 (Fast DDS 2.14.7) and rmw_cyclonedds_cpp 2.2.4 (Cyclone DDS 0.10.5), CI job `ros2` | all 4 cases pass |
 | 2026-11-10 | rustorb-dds#57 | Jazzy, rmw_fastrtps_cpp, `osrf/ros:jazzy-desktop` | all 4 cases pass, the 2 service cases included |
-| 2026-12-21 | rustorb-dds#159 | Lyrical, rmw_fastrtps_cpp 9.4.10 (Fast DDS 3.6.2), `ros:lyrical-ros-base` with `ros2 topic pub` and `ros2 topic echo` | `ros2` example both ways; `ros2_typelookup` matches both ways (it did not before #159) |
+| 2026-12-21 | rustorb-dds#159 | Lyrical, rmw_fastrtps_cpp 9.4.10 (Fast DDS 3.6.2), `osrf/ros:lyrical-desktop` | all 9 cases pass, the 2 TypeLookup cases included (the reader's did not before #159) |
 
 ## OpenRTM-aist 2.0
 

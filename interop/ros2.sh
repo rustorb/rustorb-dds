@@ -70,12 +70,27 @@ if [ -z "$DEMO" ]; then
   exit 2
 fi
 
+# The type of /chatter: ROS 2 Lyrical's demo talker and listener use
+# example_interfaces/msg/String, which demo_nodes_cpp then depends on
+# instead of std_msgs. The rustorb-dds examples take it from
+# ROS2_STRING_TYPE.
+DEMO_XML="$DEMO/../../share/demo_nodes_cpp/package.xml"
+if [ -r "$DEMO_XML" ] && ! grep -q '>std_msgs<' "$DEMO_XML"; then
+  STRING_TYPE=example_interfaces/msg/String
+  STRING_HASH=RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b
+else
+  STRING_TYPE=std_msgs/msg/String
+  STRING_HASH=RIHS01_df668c740482bbd48fb39d76a70dfd4bd59db1288021743503259e948f6b1a18
+fi
+export ROS2_STRING_TYPE=$STRING_TYPE
+
 {
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "host: $(uname -srm)"
   [ -r /etc/os-release ] && . /etc/os-release && echo "os: $PRETTY_NAME"
   echo "rustorb-dds: $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
   echo "ros: $ROS_DISTRO"
+  echo "chatter type: $STRING_TYPE"
   for p in demo-nodes-cpp rmw-fastrtps-cpp rmw-cyclonedds-cpp fastrtps cyclonedds; do
     v=$(dpkg-query -W -f='${Version}' "ros-$ROS_DISTRO-$p" 2>/dev/null) && [ -n "$v" ] && echo "ros-$ROS_DISTRO-$p: $v"
   done
@@ -248,7 +263,7 @@ node_to_ros() {
   export RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN
   ros2_until '^/rustorb_talker$' "$dir/node_list.log" node list --no-daemon || ok=0
   ros2_until 'Node name: rustorb_talker' "$dir/topic_info.log" topic info -v /chatter --no-daemon || ok=0
-  grep -q 'RIHS01_df668c740482bbd48fb39d76a70dfd4bd59db1288021743503259e948f6b1a18' "$dir/topic_info.log" || ok=0
+  grep -q "$STRING_HASH" "$dir/topic_info.log" || ok=0
   timeout "$TIMEOUT" ros2 topic echo --once /cmd_vel geometry_msgs/msg/Twist >"$dir/echo.log" 2>&1
   grep -A1 '^linear:' "$dir/echo.log" | grep -Eq '^  x: [0-9.]*[1-9]' || ok=0
   unset RMW_IMPLEMENTATION ROS_DOMAIN_ID
@@ -273,10 +288,10 @@ ros_to_node() {
   timeout $((TIMEOUT + 5)) "$RUST_NODE" listener "$DOMAIN" "$COUNT" "$TIMEOUT" >"$dir/listener.log" 2>&1 || ok=0
   kill -INT "$talker" 2>/dev/null
   wait "$talker" 2>/dev/null
-  [ "$(grep -c 'I heard: \[Hello World: [0-9]*\] (RIHS01_df668c74' "$dir/listener.log")" -ge "$COUNT" ] || ok=0
+  [ "$(grep -c "I heard: \\[Hello World: [0-9]*\\] (${STRING_HASH:0:15}" "$dir/listener.log")" -ge "$COUNT" ] || ok=0
   # The graph: the talker's publisher with its node, read from
   # ros_discovery_info.
-  grep -q 'graph: /[a-zA-Z_0-9/]* publishes /chatter std_msgs/msg/String' "$dir/listener.log" || ok=0
+  grep -q "graph: /[a-zA-Z_0-9/]* publishes /chatter $STRING_TYPE" "$dir/listener.log" || ok=0
   if have_ros2_cli; then
     RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN \
       timeout -s INT $((TIMEOUT + 10)) ros2 topic pub -r 5 /cmd_vel geometry_msgs/msg/Twist \
