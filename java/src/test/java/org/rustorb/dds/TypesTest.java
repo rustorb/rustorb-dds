@@ -238,6 +238,54 @@ class TypesTest {
         assertThrows(IndexOutOfBoundsException.class, () -> Gen.PermCodec.bits(tooBig));
     }
 
+    /** Recursive types and bitsets (src/test/idl/Recursive.idl): the hashes
+     * and the XCDR2 sample of the Rust, Python and C++ code that rustorb-idl
+     * writes for the same IDL (its python/tests/test_dds_recursive.py). */
+    @Test
+    void recursiveTypesAndBitsets() {
+        M.Flags f = new M.Flags((byte) 3, (byte) 5, true, (short) -3, -1000);
+        assertEquals(3L | 5L << 2 | 1L << 5 | (-3L & 0x1f) << 10 | (-1000L & 0xfff) << 15, M.FlagsCodec.bits(f));
+        M.Flags back = M.FlagsCodec.of(M.FlagsCodec.bits(f));
+        assertEquals(-3, back.delta);
+        assertEquals(-1000, back.wide);
+        assertTrue(back.on);
+        M.U leaf = new M.U();
+        leaf.leaf(5);
+        M.U empty = new M.U();
+        empty.kids(new M.U[0]);
+        M.U u = new M.U();
+        u.kids(new M.U[] {leaf, empty});
+        M.Node root = new M.Node(1, new M.Node[] {new M.Node(2, new M.Node[0]),
+            new M.Node(3, new M.Node[] {new M.Node(4, new M.Node[0])})});
+        M.A a = new M.A(1, new M.B[] {new M.B(new M.A[] {new M.A(2, new M.B[0])})});
+        M.Holder h = new M.Holder(7, root, a, u, f, new M.Base((byte) 2), new M.Flags[] {f, new M.Flags()});
+        TypeRef t = M.HolderCodec.type();
+        assertEquals("67bdd405bdbdd75d3ef98226c1b7 763664436c5379e339a3a8883ccf",
+                hex(t.minimalHash(), 0) + " " + hex(t.completeHash(), 0));
+        byte[] payload = serialize(M.HolderCodec.INSTANCE, h, true);
+        assertEquals("00090000b4000000070000003c0000000100000034000000020000000c00000002000000040000000000"
+                + "00001c0000000300000014000000010000000c000000040000000400000000000000280000000100000020"
+                + "000000010000001800000014000000010000000c0000000200000004000000000000002800000002000000"
+                + "20000000020000000800000001000000050000000c00000002000000040000000000000037740c06020000"
+                + "000c0000000200000037740c0600000000", HexFormat.of().formatHex(payload));
+        assertArrayEquals(payload, serialize(M.HolderCodec.INSTANCE, deserialize(M.HolderCodec.INSTANCE, payload), true));
+        // Types.forward and Types.define by hand: the same type as M::Node.
+        TypeRef fwd = Types.forward("M::Node");
+        TypeRef node = new Types.StructBuilder("M::Node", Types.APPENDABLE, 0, null)
+                .member("data", 0, Types.primitive(Types.TK_INT32), 0, null)
+                .member("children", 1, Types.alias("M::NodeSeq", Types.sequence(fwd, 0)), 0, null)
+                .build();
+        Types.define(fwd, node);
+        TypeRef top = new Types.StructBuilder("T", Types.FINAL, 0, null)
+                .member("n", 0, node, 0, null).build();
+        TypeRef generated = new Types.StructBuilder("T", Types.FINAL, 0, null)
+                .member("n", 0, M.NodeCodec.type(), 0, null).build();
+        assertArrayEquals(top.completeHash(), generated.completeHash());
+        // A bitset field that does not fit its holder.
+        assertThrows(IllegalArgumentException.class,
+                () -> new Types.BitsetBuilder("X").field("b", 0, 3, Types.TK_BOOLEAN).build());
+    }
+
     @Test
     void binary128() {
         double[] values = {0.0, -0.0, 1.0, -2.5, 1.0 / 3, 1e300, Double.MIN_NORMAL, Double.MIN_VALUE,

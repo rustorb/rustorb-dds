@@ -14,6 +14,10 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   has `lifespan_duration` (infinite by default), C++ and Java have the
   policy `Lifespan` (writers and topics), .NET and Ruby `Lifespan`
   (writers), Python `Qos(lifespan=...)` (writers).
+- Java: `Types.forward`, `Types.define` and `Types.BitsetBuilder`, the
+  recursive types and bitsets of the C ABI (`rdds_type_forward`,
+  `rdds_type_define`, `rdds_bitset_builder_*`), for the types rustorb-idl
+  0.11 writes for them (rustorb-idl#14).
 - Interop cases `-lifespan` with Cyclone DDS and Fast DDS, both ways: of
   three batches, the first expires in the writer's history before the
   reader comes, the second in the reader before it is taken.

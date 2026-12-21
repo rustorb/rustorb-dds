@@ -145,6 +145,29 @@ public final class Types {
         }
     }
 
+    /** A forward declaration of the struct or union {@code name}, for a
+     * recursive type (DDS-XTypes 1.3, 7.3.4.8): use it inside the type (in
+     * a sequence, a map or an optional member), then {@link #define} it as
+     * the type once that is built. Use the defined type for a topic. */
+    public static TypeRef forward(String name) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(JAVA_LONG);
+            return made(out, (int) Ffi.rdds_type_forward.invokeExact(str(arena, name), out.address()));
+        } catch (Throwable t) {
+            throw Library.rethrow(t);
+        }
+    }
+
+    /** Defines a {@link #forward} declaration as {@code target}, a struct or
+     * union of the same name. */
+    public static void define(TypeRef forward, TypeRef target) {
+        try {
+            Errors.check(null, (int) Ffi.rdds_type_define.invokeExact(forward.handle(), target.handle()));
+        } catch (Throwable t) {
+            throw Library.rethrow(t);
+        }
+    }
+
     /** Builds an enum: add the literals, then build. */
     public static final class EnumBuilder {
         private long handle;
@@ -222,6 +245,50 @@ public final class Types {
                 MemorySegment out = arena.allocate(JAVA_LONG);
                 int rc = (int) Ffi.rdds_bitmask_builder_build.invokeExact(handle, out.address());
                 Ffi.rdds_bitmask_builder_release.invokeExact(handle);
+                handle = 0;
+                return made(out, rc);
+            } catch (Throwable t) {
+                throw Library.rethrow(t);
+            }
+        }
+    }
+
+    /** Builds a bitset (IDL 4.2, 7.4.13.4.3.2): add the named fields, then
+     * build. In a sample a bitset is one integer of its bits, written with
+     * {@link Out#writeBitmask} and read with {@link In#readBitmask}. */
+    public static final class BitsetBuilder {
+        private long handle;
+
+        public BitsetBuilder(String name) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(JAVA_LONG);
+                int rc = (int) Ffi.rdds_bitset_builder_new.invokeExact(str(arena, name), out.address());
+                Errors.check(null, rc);
+                handle = out.get(JAVA_LONG, 0);
+            } catch (Throwable t) {
+                throw Library.rethrow(t);
+            }
+        }
+
+        /** A field of {@code bitcount} bits from bit {@code position} (the
+         * least significant is 0), read and written as {@code holder}:
+         * {@link #TK_BOOLEAN} or an integer type kind. */
+        public BitsetBuilder field(String name, int position, int bitcount, int holder) {
+            try (Arena arena = Arena.ofConfined()) {
+                int rc = (int) Ffi.rdds_bitset_builder_add_field.invokeExact(handle, str(arena, name),
+                        (short) position, (byte) bitcount, (byte) holder);
+                Errors.check(null, rc);
+                return this;
+            } catch (Throwable t) {
+                throw Library.rethrow(t);
+            }
+        }
+
+        public TypeRef build() {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(JAVA_LONG);
+                int rc = (int) Ffi.rdds_bitset_builder_build.invokeExact(handle, out.address());
+                Ffi.rdds_bitset_builder_release.invokeExact(handle);
                 handle = 0;
                 return made(out, rc);
             } catch (Throwable t) {

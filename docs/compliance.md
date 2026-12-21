@@ -183,7 +183,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 
 - ✅ DomainParticipant、Topic、ContentFilteredTopic、Publisher、Subscriber、DataWriter、DataReader（`select()`）、各 QoS ポリシー（上の DCPS の ✅ のもの）、状態と listener、条件と WaitSet、PSM の例外。
 - ❌ 組み込みトピック、`find`、`ignore`、QueryCondition、coherent access、`set_qos`、DynamicData（`dds::core::xtypes`）。
-- 🟡 型は rustorb-idl `-bc++11 -Wbdds_only` が書く。struct の継承、`map`、再帰型はまだない。
+- 🟡 型は rustorb-idl `-bc++11 -Wbdds_only` が書く。struct の継承と `map` はまだない。再帰型と bitset は rustorb-idl 0.11 から（rustorb-idl#14）。再帰型は列を通してだけ持てる。
 
 ## Java 5 PSM for DDS
 
@@ -191,7 +191,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 
 - ✅ ServiceEnvironment、DomainParticipantFactory、DomainParticipant、Topic、ContentFilteredTopic、Publisher、Subscriber、DataWriter、DataReader（`select()`）、各 QoS ポリシー、状態と listener、条件と WaitSet、PSM の例外。
 - ❌ 組み込みトピック、`find`、`ignore`、QueryCondition、coherent access、`setQos`、DynamicData。
-- 🟡 型は rustorb-idl `-bjava -Wbdds_only` が書く。struct の継承、`map`、再帰型はまだない。Maven Central には公開していない。
+- 🟡 型は rustorb-idl `-bjava -Wbdds_only` が書く。struct の継承と `map` はまだない。再帰型と bitset は rustorb-idl 0.11 から（rustorb-idl#14、`Types.forward`、`Types.define`、`Types.BitsetBuilder`）。Maven Central には公開していない。
 
 ## .NET と Ruby のバインディング
 
@@ -206,7 +206,7 @@ OMG に .NET と Ruby の DDS PSM はないので、.NET は Java 5 PSM の構�
 IDL の生成器は [rustorb-idl](https://github.com/rustorb/rustorb-idl) にあり、Rust（`-brust`）、Python（`-bpython`）、C++11（`-bc++11`）、Java（`-bjava`）、C#（`-bcsharp`）、Ruby（`-bruby`）の DDS 用の型を書く（`-Wbdds` / `-Wbdds_only`）。Rust には OMG のマッピングがないので、rustorb 独自である。
 
 - ✅ struct、union、enum、bitmask、typedef、sequence、array、string/wstring、module、XTypes の annotation（extensibility、`@key`、`@optional`、`@id` など）。`-Wbxtypes` で TypeObject も出す。
-- 🟡 再帰型と bitset の DDS 出力は rustorb-idl#14。C++、Java、C#、Ruby では struct の継承と `map` がまだない。
+- 🟡 再帰型と bitset の DDS 出力は rustorb-idl 0.11 から、Rust・Python・C++・Java（rustorb-idl#14）。C#、Ruby にはまだない。C++、Java、C#、Ruby では struct の継承と `map` がまだない。
 - 🟡 構文解析器 idl_parser の制限：`switch(@key T)`、`sequence<@external T>` の annotation、`//@key` のコメント形式。
 
 ## 相互接続の確認状況
