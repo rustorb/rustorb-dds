@@ -472,6 +472,33 @@ reliable のスループットを決めていたのは、受け手の UDP の受
 
 1 往復あたりの CPU 時間（ping と pong の user + sys の合計）は、64 KiB で rustorb-dds 約 235〜250 µs、Cyclone DDS 約 170 µs、32 B で 80 µs と 65 µs。64 KiB の差は、datagram が 6 個（Cyclone DDS は 5 個）であることと、malloc（受けた datagram ごとに 1 つ）、組み立てと復号の copy。ハードウェアのカウンタがないので、数 % の差は測りきれない。
 
+## 小さな標本のスループット（#173、Linux 実機）
+
+Linux 実機（i7-8700K、6 コア 12 スレッド、governor performance）で、sub を CPU 0〜5、pub を 6〜11 に固定し、32 B reliable UDP（loopback）を測った。2026-12-21、main（f385de6）と #173 の修正の後、Cyclone DDS 0.10 を交互に。
+
+- Cyclone DDS も既定では 1 標本を 1 datagram で送る（sendmsg の数が標本数と同じ）。datagram に詰める差ではない。
+- どちらの実装でも、律速は pub の書くスレッド（CPU 約 100 %）で、sub には余裕がある。1 標本あたりのカーネルの命令数は同じ（約 15 k）で、差はユーザ空間の命令数（rustorb 11.0 k、Cyclone 5.2 k）と、pub のコンテキストスイッチ（103 k と 3.8 k）。
+- コンテキストスイッチの多くは、受信スレッドが ACKNACK を処理するあいだ participant のロックを持ち、書くスレッドがそこで寝て起こされるため。ACKNACK は 16 標本ごとに求めていて（1 秒に約 1 万）、その度に participant のスレッドが discovery とタイマーもすべて見直していた。
+
+直したこと:
+
+- ACKNACK を求めるのを 64 標本ごとにした（1 MiB を送ったとき、資源制限のある reliable KEEP_ALL writer では history の半分が未確認応答になったときはそれより早く）。
+- `write` は participant のロックを少し（約 10 µs）スピンして待ってから寝る。
+- participant のスレッドは、discovery とタイマーを期限が来たとき（と少なくとも 1 ms ごと）だけ見る。ACKNACK ごとには見ない。
+- writer の history を write のたびに作り直したり（`BTreeMap::split_off`）全部なめたりしない。
+
+| | main | 修正後 | Cyclone DDS |
+|---|---:|---:|---:|
+| 32 B（標本/s、6 回の平均） | 172.6 k | 197.5 k | 218.0 k |
+| 256 B（2 回の平均） | 176.7 k | 182.3 k | 187.9 k |
+| 1 KiB | 167.1 k | 177.9 k | 172.5 k |
+| 16 KiB | 119.5 k | 128.1 k | 64.3 k |
+| pub の CPU 時間 / 書いた標本（32 B） | 6.82 µs | 5.81 µs | 4.95 µs |
+| pub のユーザ空間の命令 / 書いた標本 | 11.0 k | 9.4 k | 5.2 k |
+| pub のコンテキストスイッチ（約 6 秒） | 103 k | 28.7 k | 3.8 k |
+
+32 B の差は約 -17 % から約 -9 % になった。main は回ごとのばらつきが大きく（155〜185 k）、修正後は 6 回中 5 回が 198〜203 k。往復レイテンシ（32 B と 1 KiB）は回ごとの揺れ（3〜6 µs）の範囲で変わらない。残りの差は pub のユーザ空間の命令数（約 1.8 倍）で、多くの関数に薄く分かれている。
+
 ## 結果の表
 
 `bench/report.py` の出力。列は実装と転送。2 つの実装の組は、レイテンシでは「ping↔pong」、スループットでは「pub→sub」。「lost」はすべての往復が失われたもの、「–」は測っていないもの。
