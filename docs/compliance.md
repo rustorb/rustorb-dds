@@ -136,7 +136,7 @@ RxO（requested/offered）の比較は RELIABILITY、DURABILITY、DEADLINE、LIV
 | TypeObject（MINIMAL、COMPLETE）、TypeIdentifier、TypeInformation（7.3.4、7.6.3.2） | ✅ | `ParticipantConfig::type_information` を切ると TypeInformation を載せず、型の名前だけで照合する（ROS 2 用、#159） |
 | 型の表現：IDL、XML（7.3.2、7.3.3） | ❌ | TypeObject だけ |
 | 型の assignability（7.2.4）と TYPE_CONSISTENCY_ENFORCEMENT（7.6.3.4） | ✅ | |
-| TypeLookup service（7.6.3.3）：`getTypes`、`getTypeDependencies` | ✅ | OpenDDS は SCC identifier の getTypes に答えない（interop/README.md） |
+| TypeLookup service（7.6.3.3）：`getTypes`、`getTypeDependencies` | ✅ | OpenDDS は SCC identifier の getTypes に答えない（interop/README.md）。Fast DDS 3.x の、参加者以外の entity を名指す `instanceName` の要求にも答え、MINIMAL を聞いて COMPLETE が返ったときは COMPLETE から MINIMAL を作って hash を確かめる（#159） |
 | Dynamic Language Binding（7.5.2）：DynamicType、DynamicTypeBuilder、DynamicData | 🟡 | Rust と Python。C ABI には型を組み立てる関数はあるが、C++ と Java には DynamicData がない |
 | 直列化済みの標本をそのまま読み書きする topic（`create_raw_topic`、`RawSample`） | ✅ | 規格外。自分で直列化する層（ROS 2 の rmw、#157）のため。型は照合とキーにだけ使う |
 | 受け取った相手の型で読み書きする（`discover_topic_type`） | 🟡 | Rust と Python |
@@ -211,7 +211,7 @@ IDL の生成器は [rustorb-idl](https://github.com/rustorb/rustorb-idl) にあ
 
 ## 相互接続の確認状況
 
-どれも黒箱として、配布されたプログラムと公開 API だけで試した。手順と、相手ごとに分かったことは [interop/README.md](../interop/README.md) にある。CI の `interop`、`opendds`、`ros2`、`openrtm` の各ジョブで毎回走る。
+どれも黒箱として、配布されたプログラムと公開 API だけで試した。手順と、相手ごとに分かったことは [interop/README.md](../interop/README.md) にある。CI の `interop`、`opendds`、`ros2`、`ros2-lyrical`、`openrtm` の各ジョブで毎回走る。
 
 | 相手 | 版 | 確かめたこと |
 |---|---|---|
@@ -219,6 +219,7 @@ IDL の生成器は [rustorb-idl](https://github.com/rustorb/rustorb-idl) にあ
 | Fast DDS | 2.11.2 | 同上。ただし TypeLookup と型の進化はない（Fast DDS に TypeLookup がない）。TRANSIENT は TRANSIENT_LOCAL の reader で |
 | OpenDDS | 3.31 | best-effort、reliable、TRANSIENT_LOCAL、DATA_FRAG、keyed、XCDR2、型の進化と TypeLookup、再帰型（SCC）。Security、ContentFilter、LIVELINESS の試験はない |
 | ROS 2 | Jazzy（rmw_fastrtps_cpp、rmw_cyclonedds_cpp） | `std_msgs/msg/String` の talker・listener、サービス `add_two_ints`、両方向 |
+| ROS 2 | Lyrical（rmw_fastrtps_cpp、Fast DDS 3.6） | 同上。加えて、ROS 2 と TypeIdentifier の違う型の endpoint が TypeLookup を経て ROS 2 の endpoint と match する（rustorb-dds 側。Fast DDS 3.6 は同じでない型を match しない） |
 | OpenRTM-aist | 2.0.2（FastRTPSTransport、Fast DDS 2.6） | `RTC::TimedLong` の OutPort・InPort、Rust・C++・Python、両方向 |
 
 言語ごとには、Rust、Python、C++、Java、.NET、Ruby の例がそれぞれ Cyclone DDS、Fast DDS、OpenDDS と試験される（Java は CI だけ）。

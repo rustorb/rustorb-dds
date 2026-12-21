@@ -24,7 +24,7 @@ use rustorb_xtypes::registry::TypeRegistry;
 use rustorb_xtypes::typelookup::{
     GetTypeDependenciesOut, GetTypesOut, REMOTE_EX_OK, REMOTE_EX_UNKNOWN_OPERATION, ReplyHeader,
     RequestHeader, SampleIdentity, TypeLookupCall, TypeLookupReply, TypeLookupRequest,
-    TypeLookupReturn, instance_name,
+    TypeLookupReturn, instance_name, instance_prefix,
 };
 
 use crate::receiver::receive;
@@ -68,8 +68,6 @@ fn same_operation(a: &TypeLookupCall, b: &TypeLookupReturn) -> bool {
 #[derive(Debug)]
 pub struct TypeLookup {
     prefix: GuidPrefix,
-    /// Our instance name, which requests to us carry.
-    instance_name: String,
     request_writer: ReliableWriter,
     request_reader: ReliableReader,
     reply_writer: ReliableWriter,
@@ -97,7 +95,6 @@ impl TypeLookup {
         let guid = |e| Guid::new(prefix, e);
         TypeLookup {
             prefix,
-            instance_name: instance_name(&guid(EntityId::PARTICIPANT).to_bytes()),
             request_writer: ReliableWriter::new(
                 guid(EntityId::TL_SVC_REQ_WRITER),
                 vendor_id,
@@ -347,9 +344,12 @@ impl TypeLookup {
         out
     }
 
-    /// Answers a request, if it is to us.
+    /// Answers a request, if it is to us: if its instance name names this
+    /// participant, with the participant's entity as DDS-XTypes 1.3
+    /// (7.6.3.3.4) builds it, or another (as Fast DDS 3.x does,
+    /// rustorb-dds#159).
     fn serve(&mut self, request: TypeLookupRequest, registry: &TypeRegistry) {
-        if request.header.instance_name != self.instance_name {
+        if instance_prefix(&request.header.instance_name) != Some(self.prefix.0) {
             return;
         }
         let (remote_ex, data) =
@@ -612,6 +612,36 @@ mod tests {
         assert_eq!(a.pending(), 1);
         a.remove_participant(&prefix(4));
         assert_eq!(a.pending(), 0);
+    }
+
+    #[test]
+    fn requests_naming_another_entity_of_ours_are_served() {
+        let mut b = tl(2);
+        let registry = TypeRegistry::new();
+        let request = |name: String| TypeLookupRequest {
+            header: RequestHeader {
+                request_id: SampleIdentity {
+                    writer_guid: Guid::new(prefix(1), EntityId::TL_SVC_REQ_WRITER).to_bytes(),
+                    sequence_number: 1,
+                },
+                instance_name: name,
+            },
+            data: TypeLookupCall::GetTypes(GetTypesIn {
+                type_ids: vec![TypeIdentifier::Minimal([1; 14])],
+            }),
+        };
+        let mut guid = Guid::new(prefix(2), EntityId::PARTICIPANT).to_bytes();
+        b.serve(request(instance_name(&guid)), &registry);
+        assert_eq!(b.reply_writer.len(), 1);
+        // As Fast DDS 3.6 names it: with the entity of a SEDP writer
+        // (rustorb-dds#159).
+        guid[12..].copy_from_slice(&[0, 0, 4, 0xc2]);
+        b.serve(request(instance_name(&guid)), &registry);
+        assert_eq!(b.reply_writer.len(), 2);
+        // Another participant's.
+        let other = Guid::new(prefix(3), EntityId::PARTICIPANT).to_bytes();
+        b.serve(request(instance_name(&other)), &registry);
+        assert_eq!(b.reply_writer.len(), 2);
     }
 
     #[test]

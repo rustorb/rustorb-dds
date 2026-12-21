@@ -467,6 +467,34 @@ The node cases need the ROS 2 command line (`ros-jazzy-ros2node`,
 `ros-jazzy-ros2topic`) and `ros-jazzy-geometry-msgs`, which the CI job
 installs; without the command line, they are skipped.
 
+With `TYPELOOKUP_RMWS` (rustorb-dds#159), the TypeLookup cases
+`<rmw>-typelookup-to-rustorb` and `rustorb-typelookup-to-<rmw>`: the
+example `ros2_typelookup` makes a reader or a writer of a type that is
+ROS 2's `std_msgs/msg/String` with `string<256> data`, whose
+TypeIdentifiers differ from ROS 2's, against the demo talker or
+listener; it must match it once the TypeObjects of ROS 2's type have come
+by TypeLookup. They are for ROS 2 Lyrical and later (Fast DDS 3.x); the
+CI job `ros2-lyrical` runs the script with them in the image
+`ros:lyrical-ros-base`. What Fast DDS 3.6 (rmw_fastrtps_cpp 9.4.10)
+does, seen from outside:
+
+- Its endpoints carry a TypeInformation; the types are FINAL. A
+  rustorb-dds type of the same shape has the same TypeIdentifiers, and
+  the endpoints match with no TypeLookup.
+- For a type it does not know, it sends getTypeDependencies, then getTypes,
+  for the COMPLETE identifier, with an `instanceName` built from the GUID
+  prefix of the participant asked and the entity of one of its SEDP
+  writers (`000003c2`, `000004c2`) or `000301c3`, never `000001c1`.
+  rustorb-dds answers any `instanceName` of its prefix.
+- It answers a getTypes for a MINIMAL identifier with the COMPLETE
+  TypeObject (under its COMPLETE identifier). rustorb-dds then builds the
+  MINIMAL TypeObjects from the COMPLETE ones, keeps them when they hash
+  to the identifiers announced, and asks for the COMPLETE TypeObjects of
+  the types the type depends on.
+- Once it has the TypeObjects, it still does not match a type that is
+  not the same (`string<256>` against `string`, either way): only
+  rustorb-dds's side matches, and no data flows. The cases check that.
+
 What a ROS 2 (Jazzy) node puts on DDS, seen from outside (with
 `ros2 topic info -v` and in captures):
 
@@ -497,6 +525,7 @@ What a ROS 2 (Jazzy) node puts on DDS, seen from outside (with
 | 2026-11-03 | rustorb-dds#21 | Jazzy, rmw_fastrtps_cpp 8.4.4 (Fast DDS 2.14.6), `osrf/ros:jazzy-desktop` | both cases pass |
 | 2026-11-03 | rustorb-dds#21 | Jazzy, rmw_fastrtps_cpp 8.4.4 (Fast DDS 2.14.7) and rmw_cyclonedds_cpp 2.2.4 (Cyclone DDS 0.10.5), CI job `ros2` | all 4 cases pass |
 | 2026-11-10 | rustorb-dds#57 | Jazzy, rmw_fastrtps_cpp, `osrf/ros:jazzy-desktop` | all 4 cases pass, the 2 service cases included |
+| 2026-12-21 | rustorb-dds#159 | Lyrical, rmw_fastrtps_cpp 9.4.10 (Fast DDS 3.6.2), `ros:lyrical-ros-base` with `ros2 topic pub` and `ros2 topic echo` | `ros2` example both ways; `ros2_typelookup` matches both ways (it did not before #159) |
 
 ## OpenRTM-aist 2.0
 

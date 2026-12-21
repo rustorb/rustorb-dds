@@ -413,6 +413,39 @@ jobs:
           path: target/interop-ros2
           if-no-files-found: ignore
 
+  # interop/ros2.sh with ROS 2 Lyrical, whose rmw_fastrtps_cpp is on Fast
+  # DDS 3.x, in ROS 2's Docker image; with the TypeLookup cases
+  # (rustorb-dds#159).
+  ros2-lyrical:
+    runs-on: ubuntu-24.04
+    container: ros:lyrical-ros-base
+    steps:
+      - name: Install the tools and the demo nodes
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq curl git build-essential \
+            ros-lyrical-demo-nodes-cpp ros-lyrical-geometry-msgs
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: interop/ros2.sh
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          source /opt/ros/lyrical/setup.bash
+          interop/ros2.sh
+        env:
+          RMWS: rmw_fastrtps_cpp
+          TYPELOOKUP_RMWS: rmw_fastrtps_cpp
+          OUT: ${{ github.workspace }}/target/interop-ros2-lyrical
+      - name: Keep the logs and versions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-ros2-lyrical
+          path: target/interop-ros2-lyrical
+          if-no-files-found: ignore
+
   # OpenRTM-aist 2.0's ConsoleIn and ConsoleOut over its Fast DDS
   # transport, with the openrtm examples in Rust, C++ and Python, both ways
   # (interop/openrtm.sh). OpenRTM-aist 2.0.2 is built from its release tag

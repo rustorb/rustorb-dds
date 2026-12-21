@@ -78,6 +78,40 @@ impl TypeRegistry {
         Ok(added)
     }
 
+    /// Builds the MINIMAL TypeObjects of the type of `info` and of those it
+    /// depends on from their COMPLETE TypeObjects, when those are here and
+    /// the minimal ones are not, and adds them if the type's identifiers
+    /// come out as `info` announces them (7.3.4.9: the minimal TypeObject
+    /// leaves out what only the complete one has). Fast DDS 3.x answers a
+    /// getTypes for a minimal identifier with the complete TypeObject
+    /// (rustorb-dds#159). Returns how many TypeObjects were added.
+    pub fn derive_minimal(&mut self, info: &TypeInformation) -> usize {
+        let minimal = &info.minimal.typeid_with_size.type_id;
+        let complete = &info.complete.typeid_with_size.type_id;
+        if self.knows(minimal) || !complete.is_direct_hash() || !self.knows(complete) {
+            return 0;
+        }
+        let Ok(ty) = crate::dynamic::DynamicTypeBuilderFactory::create_type_w_type_identifier(
+            complete, self,
+        ) else {
+            return 0;
+        };
+        let Ok(objects) = TypeObjects::new(ty.as_type()) else {
+            return 0;
+        };
+        if objects.minimal_id() != minimal || objects.complete_id() != complete {
+            return 0;
+        }
+        let added = objects
+            .minimal
+            .iter()
+            .chain(&objects.complete)
+            .filter(|p| !self.objects.contains_key(&p.type_identifier))
+            .count();
+        self.add_type(&objects);
+        added
+    }
+
     /// The TypeObjects of the types of the strongly connected component
     /// `scc` identifies (or one of its types), in the order of their
     /// `scc_index`, when all are here.
@@ -229,6 +263,54 @@ mod tests {
             ..Default::default()
         }
         .into()
+    }
+
+    #[test]
+    fn minimal_type_objects_are_derived_from_complete_ones() {
+        let inner = st(
+            "M::Inner",
+            vec![StructMember::new("x", 0, Type::Primitive(Primitive::Int32))],
+        );
+        let outer = st(
+            "M::Outer",
+            vec![
+                StructMember::new("i", 0, inner),
+                StructMember::new(
+                    "s",
+                    1,
+                    Type::String {
+                        wide: false,
+                        bound: 20,
+                    },
+                ),
+            ],
+        );
+        let objects = TypeObjects::new(&outer).unwrap();
+        let info = &objects.information;
+        let mut registry = TypeRegistry::new();
+        // Nothing to derive from.
+        assert_eq!(registry.derive_minimal(info), 0);
+        // The complete TypeObjects, as Fast DDS 3.6 answers a getTypes for
+        // the minimal identifiers (rustorb-dds#159): the type's alone is
+        // not enough.
+        let root = objects.complete[..1].to_vec();
+        assert_eq!(objects.complete.len(), 2);
+        assert_eq!(registry.add_pairs(&root).unwrap(), 1);
+        assert_eq!(registry.derive_minimal(info), 0);
+        assert_eq!(registry.add_pairs(&objects.complete).unwrap(), 2);
+        assert!(!registry.knows(objects.minimal_id()));
+        assert_eq!(registry.derive_minimal(info), 2);
+        for p in &objects.minimal {
+            assert_eq!(registry.get(&p.type_identifier), Some(&p.type_object));
+        }
+        assert_eq!(registry.derive_minimal(info), 0);
+        // A TypeInformation whose minimal identifier the complete
+        // TypeObjects do not give: nothing is added.
+        let mut registry = TypeRegistry::new();
+        registry.add_pairs(&objects.complete).unwrap();
+        let mut wrong = info.clone();
+        wrong.minimal.typeid_with_size.type_id = TypeIdentifier::Minimal([7; 14]);
+        assert_eq!(registry.derive_minimal(&wrong), 0);
     }
 
     #[test]

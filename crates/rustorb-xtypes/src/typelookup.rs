@@ -51,6 +51,24 @@ pub fn instance_name(guid: &[u8; 16]) -> String {
     name
 }
 
+/// The GUID prefix (12 octets) of the participant whose TypeLookup service
+/// an instance name names, for a name of the form of [`instance_name`]
+/// whatever entity it ends with. Fast DDS 3.x names the service of a
+/// participant with the entity of one of its SEDP writers (`000003c2`,
+/// `000004c2`) instead of the participant's own (`000001c1`), which the
+/// name of DDS-XTypes 1.3 (7.6.3.3.4) is built from (rustorb-dds#159).
+pub fn instance_prefix(name: &str) -> Option<[u8; 12]> {
+    let hex = name.strip_prefix(INSTANCE_NAME_PREFIX)?;
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut prefix = [0; 12];
+    for (i, b) in prefix.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(prefix)
+}
+
 /// `dds::SampleIdentity`: a writer GUID and a sequence number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SampleIdentity {
@@ -466,6 +484,27 @@ mod tests {
         assert_eq!(
             instance_name(&guid),
             "dds.builtin.TOS.01100b2ef41826454e11bc15000001c1"
+        );
+        assert_eq!(
+            instance_prefix(&instance_name(&guid)),
+            Some(guid[..12].try_into().unwrap())
+        );
+        // As Fast DDS 3.6 names it: with the entity of a SEDP writer.
+        assert_eq!(
+            instance_prefix("dds.builtin.TOS.01100b2ef41826454e11bc15000004c2"),
+            Some(guid[..12].try_into().unwrap())
+        );
+        assert_eq!(
+            instance_prefix("dds.builtin.TOS.01100b2ef41826454e11bc15"),
+            None
+        );
+        assert_eq!(
+            instance_prefix("dds.builtin.TOS.01100b2ef41826454e11bc15000001cg"),
+            None
+        );
+        assert_eq!(
+            instance_prefix("other.01100b2ef41826454e11bc15000001c1"),
+            None
         );
     }
 

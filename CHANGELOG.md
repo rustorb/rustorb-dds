@@ -10,6 +10,9 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Added
 
+- The example `ros2_typelookup` and the TypeLookup cases of
+  interop/ros2.sh (`TYPELOOKUP_RMWS`), run with ROS 2 Lyrical (Fast DDS
+  3.6) in the new CI job `ros2-lyrical` (#159).
 - LIFESPAN (#155) in the C ABI and the language bindings: `rdds_writer_qos`
   has `lifespan_duration` (infinite by default), C++ and Java have the
   policy `Lifespan` (writers and topics), .NET and Ruby `Lifespan`
@@ -20,6 +23,15 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 
 ### Fixed
 
+- TypeLookup with Fast DDS 3.x (ROS 2 Lyrical and later) (#159): a
+  request whose `instanceName` names the participant with another of its
+  entities, as Fast DDS 3.x sends, is answered; and when a getTypes for
+  MINIMAL identifiers is answered with COMPLETE TypeObjects, as Fast DDS
+  3.x does, the MINIMAL TypeObjects are built from them and kept if they
+  hash to the identifiers announced (the COMPLETE TypeObjects of the
+  types the type depends on are asked for when missing). Endpoints with
+  types that differ from Fast DDS 3.x's now resolve them; Fast DDS 3.6
+  itself still matches only the same types.
 - DDS Security: with the DH key agreement (`DH+MODP-2048-256`, which Fast
   DDS asks for when it starts the handshake), the shared secret is now
   hashed without the zero octets it may start with, as Fast DDS does. One

@@ -26,6 +26,15 @@
 #            built with cargo)
 #   RUST_TYPEHASH  the rustorb-dds-ros2 `ros2_typehash` example to run
 #            (default: built with cargo)
+#   TYPELOOKUP_RMWS  the middlewares to run the TypeLookup cases with
+#            (default: none): the `ros2_typelookup` example, of a type
+#            that is not quite ROS 2's, must match ROS 2's demo talker
+#            and listener through the TypeLookup service. They are for
+#            ROS 2 distributions whose types are announced with a
+#            TypeInformation and are FINAL, like Lyrical's with Fast DDS
+#            3.6 (rustorb-dds#159)
+#   RUST_TYPELOOKUP  the rustorb-dds `ros2_typelookup` example to run
+#            (default: built with cargo when TYPELOOKUP_RMWS is set)
 #   OUT      where to write the logs (default target/interop-ros2)
 #   COUNT    messages each listener must hear (default 5)
 #   TIMEOUT  seconds a listener waits (default 30)
@@ -39,6 +48,7 @@ OUT=${OUT:-$ROOT/target/interop-ros2}
 COUNT=${COUNT:-5}
 TIMEOUT=${TIMEOUT:-30}
 read -r -a RMW_LIST <<<"${RMWS:-rmw_fastrtps_cpp rmw_cyclonedds_cpp}"
+read -r -a TYPELOOKUP_LIST <<<"${TYPELOOKUP_RMWS:-}"
 mkdir -p "$OUT"
 
 log() { echo "[ros2] $*"; }
@@ -89,6 +99,11 @@ if [ -z "${RUST_NODE:-}" ]; then
   RUST_NODE="$ROOT/target/debug/examples/ros2_node"
 fi
 RUST_TYPEHASH=${RUST_TYPEHASH:-$ROOT/target/debug/examples/ros2_typehash}
+if [ ${#TYPELOOKUP_LIST[@]} -gt 0 ] && [ -z "${RUST_TYPELOOKUP:-}" ]; then
+  log "building the rustorb-dds ros2_typelookup example"
+  cargo build --quiet --example ros2_typelookup || exit 1
+  RUST_TYPELOOKUP="$ROOT/target/debug/examples/ros2_typelookup"
+fi
 
 DOMAIN=110
 FAILED=()
@@ -275,6 +290,45 @@ ros_to_node() {
   result "$name" "$ok"
 }
 
+# A ROS 2 talker, the rustorb-dds `ros2_typelookup` reader of a type
+# with another TypeIdentifier (`string<256> data`): the reader must match
+# the talker's writer once the TypeObjects of its type have come by
+# TypeLookup (rustorb-dds#159). ROS 2's side gets ours too, but Fast DDS
+# 3.6 does not match types that are not the same, so no data is checked.
+typelookup_ros_to_rustorb() {
+  local rmw=$1 name="$1-typelookup-to-rustorb" dir="$OUT/$1-typelookup-to-rustorb"
+  DOMAIN=$((DOMAIN + 1))
+  if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  log "$name (domain $DOMAIN)"
+  mkdir -p "$dir"
+  RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN \
+    timeout -s INT $((TIMEOUT + 10)) "$DEMO/talker" >"$dir/talker.log" 2>&1 &
+  local talker=$!
+  timeout $((TIMEOUT + 5)) "$RUST_TYPELOOKUP" match-reader "$DOMAIN" "$TIMEOUT" >"$dir/reader.log" 2>&1
+  local rc=$?
+  kill -INT "$talker" 2>/dev/null
+  wait "$talker" 2>/dev/null
+  [ "$rc" -eq 0 ] && result "$name" 1 || result "$name" 0
+}
+
+# A ROS 2 listener, the rustorb-dds `ros2_typelookup` writer: the same
+# the other way.
+typelookup_rustorb_to_ros() {
+  local rmw=$1 name="rustorb-typelookup-to-$1" dir="$OUT/rustorb-typelookup-to-$1"
+  DOMAIN=$((DOMAIN + 1))
+  if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  log "$name (domain $DOMAIN)"
+  mkdir -p "$dir"
+  RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$DOMAIN \
+    timeout -s INT $((TIMEOUT + 10)) "$DEMO/listener" >"$dir/listener.log" 2>&1 &
+  local listener=$!
+  timeout $((TIMEOUT + 5)) "$RUST_TYPELOOKUP" match-writer "$DOMAIN" "$TIMEOUT" >"$dir/writer.log" 2>&1
+  local rc=$?
+  kill -INT "$listener" 2>/dev/null
+  wait "$listener" 2>/dev/null
+  [ "$rc" -eq 0 ] && result "$name" 1 || result "$name" 0
+}
+
 for rmw in "${RMW_LIST[@]}"; do
   ros_to_rustorb "$rmw"
   rustorb_to_ros "$rmw"
@@ -285,6 +339,10 @@ typehashes
 for rmw in "${RMW_LIST[@]}"; do
   node_to_ros "$rmw"
   ros_to_node "$rmw"
+done
+for rmw in "${TYPELOOKUP_LIST[@]}"; do
+  typelookup_ros_to_rustorb "$rmw"
+  typelookup_rustorb_to_ros "$rmw"
 done
 
 printf '%s\n' "${RESULTS[@]}" | tee "$OUT/results.txt"
