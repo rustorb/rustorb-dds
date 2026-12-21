@@ -34,6 +34,10 @@ final class Ffi {
     static final MethodHandle rdds_bitmask_builder_build = Library.fn("rdds_bitmask_builder_build", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG));
     static final MethodHandle rdds_bitmask_builder_new = Library.fn("rdds_bitmask_builder_new", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_SHORT, JAVA_INT, JAVA_LONG));
     static final MethodHandle rdds_bitmask_builder_release = Library.fn("rdds_bitmask_builder_release", FunctionDescriptor.ofVoid(JAVA_LONG));
+    static final MethodHandle rdds_bitset_builder_add_field = Library.fn("rdds_bitset_builder_add_field", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_SHORT, JAVA_BYTE, JAVA_BYTE));
+    static final MethodHandle rdds_bitset_builder_build = Library.fn("rdds_bitset_builder_build", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG));
+    static final MethodHandle rdds_bitset_builder_new = Library.fn("rdds_bitset_builder_new", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG));
+    static final MethodHandle rdds_bitset_builder_release = Library.fn("rdds_bitset_builder_release", FunctionDescriptor.ofVoid(JAVA_LONG));
     static final MethodHandle rdds_bytes_free = Library.fn("rdds_bytes_free", FunctionDescriptor.ofVoid(JAVA_LONG, JAVA_LONG));
     static final MethodHandle rdds_cftopic_release = Library.fn("rdds_cftopic_release", FunctionDescriptor.ofVoid(JAVA_LONG));
     static final MethodHandle rdds_cftopic_set_expression_parameters = Library.fn("rdds_cftopic_set_expression_parameters", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG));
@@ -187,7 +191,9 @@ final class Ffi {
     static final MethodHandle rdds_topic_set_listener = Library.fn("rdds_topic_set_listener", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT));
     static final MethodHandle rdds_type_alias = Library.fn("rdds_type_alias", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG));
     static final MethodHandle rdds_type_array = Library.fn("rdds_type_array", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG));
+    static final MethodHandle rdds_type_define = Library.fn("rdds_type_define", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG));
     static final MethodHandle rdds_type_deserialize = Library.fn("rdds_type_deserialize", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG));
+    static final MethodHandle rdds_type_forward = Library.fn("rdds_type_forward", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG));
     static final MethodHandle rdds_type_hashes = Library.fn("rdds_type_hashes", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG));
     static final MethodHandle rdds_type_map = Library.fn("rdds_type_map", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG));
     static final MethodHandle rdds_type_primitive = Library.fn("rdds_type_primitive", FunctionDescriptor.of(JAVA_INT, JAVA_BYTE, JAVA_LONG));

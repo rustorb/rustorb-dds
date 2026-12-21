@@ -38,6 +38,8 @@ writer.write(new HelloWorld.Greeting(1, "Hello, world!"));
   - `@optional` は箱の型（`Integer` など）かクラスで、ないときは `null`。`@external` はふつうのメンバー
   - `bitmask` は `java.util.BitSet` と、ビットの位置（`getPosition()`）を持つ enum `<Name>Flags`
   - `int8` は `byte`
+  - `bitset` は名前のある bitfield をフィールドに持つクラス（基底の bitset のものが先）。`<Name>Codec.bits(v)` と `of(bits)` でビットと行き来する
+  - 再帰型（`struct Node; ... sequence<Node> ...`）も書ける。互いに依存する型はグループの最初の型の `<Name>Codec.sccTypes()` がまとめて組み立てる（`Types.forward` で宣言し、組み立てた後で `Types.define`）。列か `@optional` を通してだけ自分を持てる
   - 新しい struct のメンバーは null でない：文字列は空、列は要素なし、配列はその長さ、union は最初のメンバー
 
   struct・union・配列はほかは IDL to Java の形（public のフィールド、列は Java の配列、`discriminator()`...）。上限付きの文字列と列は `String` と配列で、上限は書くときに確かめる
@@ -53,7 +55,10 @@ for f in crates/rustorb-xtypes/tests/fixtures/cyclonedds/{Generated,HelloWorld,K
          cpp/tests/idl/CppTypes.idl; do
   rustorb-idl -bjava -Wbdds_only -Wbextensibility=final -C java/src/test/generated $f
 done
+rustorb-idl -bjava -Wbdds_only -C java/src/test/generated java/src/test/idl/Recursive.idl
 ```
+
+`Recursive.idl`（再帰型と bitset）は rustorb-idl 0.11 以降が要る。rustorb-idl の `tests/idl/DdsRecursive.idl` と同じ型で、`TypesTest` は Rust・Python・C++ の出力と同じハッシュとサンプルになることを確かめる。
 
 ## FFM の層
 
@@ -90,5 +95,5 @@ done
 ## まだないもの
 
 - builtin topic、`find`、`ignore`、query、coherent access、DynamicData
-- IDL の struct の継承、`map`、再帰する型（rustorb-idl がまだ対応していない）
+- IDL の struct の継承と `map`（rustorb-idl がまだ対応していない）
 - Maven Central への公開。いまは `librustorb_dds_ffi` を自分で作る
