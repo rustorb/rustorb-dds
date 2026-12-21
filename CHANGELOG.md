@@ -37,6 +37,14 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
 - `RUSTORB_DDS_SECURITY_LOG` also traces the steps of each handshake and
   key exchange on standard error, and every 5 s what a remote participant
   not ready yet still lacks.
+- Faster writes of small samples (#173). A writer asks its readers to
+  acknowledge every 64 samples (was 16), or sooner once 1 MiB was sent or
+  half the history of a reliable KEEP_ALL writer with resource limits is
+  unacknowledged (`ASK_OCTETS` in rustorb-rtps). `write` spins briefly
+  for the participant's lock before it sleeps on it, the participant's
+  thread runs discovery and the timers only when something is due (and
+  at least every 1 ms) rather than for each ACKNACK, and the writer's
+  history no longer reallocates or walks itself whole on every write.
 
 ## [0.5.0] - 2026-12-08
 

@@ -299,6 +299,12 @@ pub struct WriterConfig {
     pub repair_interval: Duration,
 }
 
+/// With [`WriterConfig::acknowledgment_batch`] above 1, a HEARTBEAT also
+/// asks a reader to answer once this many payload octets were sent to it
+/// since it was last asked, however few the changes: a batch of large
+/// samples is not left unacknowledged long.
+pub const ASK_OCTETS: usize = 1024 * 1024;
+
 /// The default [`WriterConfig::max_repair_size`]: well below the
 /// smallest default UDP receive buffer seen in a DDS implementation
 /// (Linux's 208 KiB, which RustDDS keeps).
@@ -362,6 +368,9 @@ struct ReaderProxy {
     /// are not acknowledged, not with each change while the reader takes
     /// its time to answer.
     asked: SequenceNumber,
+    /// The payload octets of the changes sent since a HEARTBEAT last
+    /// asked this reader to answer (see [`ASK_OCTETS`]).
+    unasked_octets: usize,
     /// The HEARTBEATs to this reader give the start of its range as the
     /// first sequence number (see [`ReliableWriter::steady_heartbeat_first`]).
     steady_first: bool,
@@ -525,10 +534,18 @@ impl ReliableWriter {
             .map(|r| r.acked)
             .min()
             .unwrap_or(self.last_sn);
-        let keep = self.history.split_off(&SequenceNumber(acked.0 + 1));
-        let removed = self.history.len();
-        self.history = keep;
-        if removed > 0 {
+        // One at a time from the front rather than `split_off`, which
+        // allocates new nodes on every write (#173).
+        let mut removed = 0;
+        while self
+            .history
+            .first_key_value()
+            .is_some_and(|(sn, _)| *sn <= acked)
+        {
+            self.history.pop_first();
+            removed += 1;
+        }
+        if removed > 0 && !self.directed.is_empty() {
             self.prune_directed();
         }
         removed
@@ -584,6 +601,7 @@ impl ReliableWriter {
             highest_sent: before,
             acked: before,
             asked: before,
+            unasked_octets: 0,
             requested: BTreeSet::new(),
             requested_fragments: BTreeMap::new(),
             last_nackfrag: None,
@@ -877,6 +895,7 @@ impl ReliableWriter {
                         );
                     }
                     likely_missed |= frag.needed(c);
+                    p.unasked_octets += c.payload.as_ref().map_or(0, |p| p.bytes.len());
                     b.push_change(g.entity_id, c, &frag, None, p.protection.as_deref());
                     next = SequenceNumber(sn.0 + 1);
                 }
@@ -895,6 +914,7 @@ impl ReliableWriter {
                     || periodic
                     || ask_all
                     || likely_missed
+                    || p.unasked_octets >= ASK_OCTETS
                     || u64::try_from(self.last_sn.0 - p.acked.0.max(p.asked.0))
                         .unwrap_or(u64::MAX)
                         >= batch);
@@ -909,6 +929,7 @@ impl ReliableWriter {
             }
             if ask {
                 p.asked = self.last_sn;
+                p.unasked_octets = 0;
             }
             if want_hb {
                 // A HEARTBEAT after data asks the reader to answer, so it

@@ -147,8 +147,9 @@ impl ParticipantConfig {
     /// that participants find each other quickly in a small domain.
     /// Writers send a HEARTBEAT every 200 ms while some reliable reader
     /// has not acknowledged everything, and ask the readers to
-    /// acknowledge every 16 samples and 1 ms after the last one, not
-    /// each sample.
+    /// acknowledge every 64 samples (or 1 MiB, or half the history of a
+    /// KEEP_ALL writer with resource limits) and 1 ms after the last one,
+    /// not each sample.
     pub fn new(domain_id: u32) -> Self {
         ParticipantConfig {
             udp: UdpConfig::new(domain_id),
@@ -156,9 +157,12 @@ impl ParticipantConfig {
             lease_duration: Duration::from_secs(20),
             writer: WriterConfig {
                 heartbeat_period: Duration::from_millis(200),
-                // A stream of samples is acknowledged every 16 samples,
-                // and once it pauses, rather than sample by sample (#111).
-                acknowledgment_batch: 16,
+                // A stream of samples is acknowledged every 64 samples
+                // (or 1 MiB, or half a KEEP_ALL writer's history), and
+                // once it pauses, rather than sample by sample (#111).
+                // Each ACKNACK costs the writer's process a wake-up and
+                // the participant's lock (#173).
+                acknowledgment_batch: 64,
                 acknowledgment_delay: Duration::from_millis(1),
                 ..WriterConfig::default()
             },
@@ -777,6 +781,29 @@ const LOANS_KEPT: usize = 8;
 /// than a reader's socket holds, and what it drops is sent again (#112).
 const MAX_UNACKNOWLEDGED: usize = 2 * 1024 * 1024;
 
+/// The configuration of a local writer's RTPS writer: a reliable
+/// KEEP_ALL writer whose history holds at most `n` samples (or `n` of an
+/// instance) asks for acknowledgments at least every `n / 2` samples, so
+/// that they come back before the history is full and `write` waits.
+fn writer_config(config: &WriterConfig, qos: &DataWriterQos) -> WriterConfig {
+    let mut c = config.clone();
+    if qos.reliability.kind == ReliabilityKind::Reliable && qos.history == History::KeepAll {
+        let limits = qos.resource_limits;
+        if let Some(n) = [limits.max_samples, limits.max_samples_per_instance]
+            .into_iter()
+            .flatten()
+            .min()
+        {
+            c.acknowledgment_batch = c.acknowledgment_batch.min((n as u64 / 2).max(1));
+        }
+    }
+    c
+}
+
+/// How many times `write` tries the participant's lock, with a short
+/// spin between tries (about 10 µs in all), before it sleeps on it.
+const SPIN_FOR_LOCK: u32 = 400;
+
 /// The most slots of a writer's pool.
 #[cfg(feature = "shm")]
 const MAX_POOL_SLOTS: usize = 256;
@@ -1134,7 +1161,11 @@ impl WriterState {
             }
         }
         let rtps = &self.rtps;
-        self.change_instance.retain(|sn, _| rtps.contains(*sn));
+        // Every change of the history has an entry (`add`): only when
+        // there are more entries than changes are some stale (#173).
+        if self.change_instance.len() > rtps.len() {
+            self.change_instance.retain(|sn, _| rtps.contains(*sn));
+        }
         #[cfg(feature = "shm")]
         {
             let old = self.loans.len().saturating_sub(LOANS_KEPT);
@@ -1738,6 +1769,45 @@ impl Shared {
         Ok(g)
     }
 
+    /// Like [`Self::lock`], but spins a few microseconds for the lock
+    /// before sleeping on it. A writer that writes as fast as it can
+    /// meets the lock held by the receiving thread for an ACKNACK about
+    /// once every `acknowledgment_batch` samples; sleeping and being woken
+    /// costs both threads more than the wait (#173).
+    fn lock_spinning(&self) -> Result<MutexGuard<'_, Inner>> {
+        static SPIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let spins = *SPIN.get_or_init(|| {
+            // Spinning on one CPU only delays the holder.
+            match std::thread::available_parallelism() {
+                Ok(n) if n.get() > 1 => SPIN_FOR_LOCK,
+                _ => 0,
+            }
+        });
+        for i in 0..spins {
+            match self.inner.try_lock() {
+                Ok(g) => {
+                    if g.deleted {
+                        return Err(Error::AlreadyDeleted);
+                    }
+                    return Ok(g);
+                }
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    let g = e.into_inner();
+                    if g.deleted {
+                        return Err(Error::AlreadyDeleted);
+                    }
+                    return Ok(g);
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    for _ in 0..(1 << i.min(4)) {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+        }
+        self.lock()
+    }
+
     /// Hands the status changes noted since the last call to the
     /// listeners that take them, and marks the others as changed (DDS
     /// 1.4, 2.2.4.2.1); then wakes the threads waiting for data and the
@@ -2028,7 +2098,8 @@ impl Shared {
                 Some(sec) => sec.local_endpoint(&mut data, true)?,
                 None => None,
             };
-            let rtps = ReliableWriter::new(guid, VENDOR_ID, inner.writer_config.clone());
+            let rtps =
+                ReliableWriter::new(guid, VENDOR_ID, writer_config(&inner.writer_config, &qos));
             let liveliness_kind = qos.liveliness.kind;
             let deadline = qos.deadline;
             let lifespan = qos.lifespan;
@@ -2453,13 +2524,14 @@ impl Shared {
         timestamp: Time,
     ) -> Result<SequenceNumber> {
         let out;
+        let notify;
         let (related, directed) = match &op {
             WriteOp::Value(_, r, d) => (*r, *d),
             WriteOp::Lifecycle { .. } => (None, None),
         };
         let sn;
         {
-            let mut g = self.lock()?;
+            let mut g = self.lock_spinning()?;
             let Some(blocking) = g
                 .writers
                 .get(&writer)
@@ -2542,8 +2614,13 @@ impl Shared {
                     inner.changed(r, k);
                 }
             }
+            // Nothing for `flush` to hand over: its lock is not taken
+            // again, as the receiving thread may hold it (#173).
+            notify = !inner.pending.is_empty() || !inner.pending_topics.is_empty();
         }
-        self.flush();
+        if notify || self.discovery_changed.load(Ordering::Relaxed) {
+            self.flush();
+        }
         // A datagram that cannot be sent now is like one lost on the way:
         // a reliable reader gets it repaired, a best-effort one does not.
         // The write fails only when nothing could be sent at all.
@@ -3933,35 +4010,12 @@ const SECURE_DISPOSE_WAIT: Duration = Duration::from_millis(300);
 const MAX_WAIT: Duration = Duration::from_millis(50);
 
 fn run(shared: Arc<Shared>, incoming: UdpIncoming) {
+    let mut next = None;
+    let mut last_full: Option<Instant> = None;
     while !shared.stop.load(Ordering::Relaxed) {
-        let wait = {
-            let g = shared.lock_any();
-            let manual = g.manual_pending.then_some(g.next_manual);
-            let next = [
-                g.spdp.next_deadline(),
-                g.sedp.next_deadline(),
-                g.wlp.next_deadline(),
-                g.wlp_secure.as_ref().and_then(Wlp::next_deadline),
-                g.spdp_secure.as_ref().and_then(SpdpSecure::next_deadline),
-                g.typelookup.next_deadline(),
-                g.next_automatic,
-                manual,
-                #[cfg(feature = "security")]
-                g.security.as_ref().and_then(|s| s.next_deadline()),
-            ]
-            .into_iter()
-            .chain(g.writers.values().map(|w| w.rtps.next_deadline()))
-            .chain(
-                g.readers
-                    .values()
-                    .map(|r| r.rtps.as_ref().and_then(|r| r.next_deadline())),
-            )
-            .flatten()
-            .min();
-            next.map_or(MAX_WAIT, |t| {
-                t.saturating_duration_since(Instant::now()).min(MAX_WAIT)
-            })
-        };
+        let wait = next.map_or(MAX_WAIT, |t: Instant| {
+            t.saturating_duration_since(Instant::now()).min(MAX_WAIT)
+        });
         let mut datagrams = Vec::new();
         if let Some(d) = incoming.recv_timeout(wait) {
             datagrams.push(d);
@@ -3970,9 +4024,52 @@ fn run(shared: Arc<Shared>, incoming: UdpIncoming) {
             }
         }
         let user = datagrams.iter().filter(|d| d.channel.is_user()).count();
-        step(&shared, datagrams, true);
+        // Discovery and the timers when they have something due, when a
+        // discovery datagram came, and at least every FULL_STEP_EVERY:
+        // not for each burst of user traffic, which a writer's ACKNACKs
+        // would otherwise make wait on the lock (#173).
+        let now = Instant::now();
+        let full = user < datagrams.len()
+            || datagrams.is_empty()
+            || next.is_none_or(|t| t <= now)
+            || last_full.is_none_or(|t| now.duration_since(t) >= FULL_STEP_EVERY);
+        if full {
+            last_full = Some(now);
+        }
+        next = step(&shared, datagrams, full);
         incoming.handled(user);
     }
+}
+
+/// The longest the participant's thread goes, while it receives user
+/// traffic, without looking at discovery and the timers.
+const FULL_STEP_EVERY: Duration = Duration::from_millis(1);
+
+/// When the participant's thread next has something due: discovery, the
+/// timers, and the endpoints' heartbeats and acknowledgments.
+fn next_deadline(g: &Inner) -> Option<Instant> {
+    let manual = g.manual_pending.then_some(g.next_manual);
+    [
+        g.spdp.next_deadline(),
+        g.sedp.next_deadline(),
+        g.wlp.next_deadline(),
+        g.wlp_secure.as_ref().and_then(Wlp::next_deadline),
+        g.spdp_secure.as_ref().and_then(SpdpSecure::next_deadline),
+        g.typelookup.next_deadline(),
+        g.next_automatic,
+        manual,
+        #[cfg(feature = "security")]
+        g.security.as_ref().and_then(|s| s.next_deadline()),
+    ]
+    .into_iter()
+    .chain(g.writers.values().map(|w| w.rtps.next_deadline()))
+    .chain(
+        g.readers
+            .values()
+            .map(|r| r.rtps.as_ref().and_then(|r| r.next_deadline())),
+    )
+    .flatten()
+    .min()
 }
 
 /// The participant whose user traffic the receive threads handle.
@@ -4004,9 +4101,10 @@ fn user_handler(direct: &Direct) -> UserHandler {
 
 /// Handles received datagrams and sends what the endpoints have due, and
 /// with `discovery` what discovery and the timers have due.
-fn step(shared: &Shared, datagrams: Vec<Datagram>, discovery: bool) {
+fn step(shared: &Shared, datagrams: Vec<Datagram>, discovery: bool) -> Option<Instant> {
     let now = Instant::now();
     let mut out: Vec<(Vec<u8>, Vec<Locator>)> = Vec::new();
+    let next;
     {
         let mut g = shared.lock_any();
         let inner = &mut *g;
@@ -4138,6 +4236,7 @@ fn step(shared: &Shared, datagrams: Vec<Datagram>, discovery: bool) {
         if acked {
             shared.acknowledged.notify_all();
         }
+        next = discovery.then(|| next_deadline(inner)).flatten();
     }
     // The readers' waiters and listeners first: sending (an ACKNACK, say)
     // takes a while, and the data does not wait for it (#111).
@@ -4148,6 +4247,7 @@ fn step(shared: &Shared, datagrams: Vec<Datagram>, discovery: bool) {
         let _ = shared.send(&bytes, &to);
         rustorb_rtps::pool::messages().put(bytes);
     }
+    next
 }
 
 fn participant_event(inner: &mut Inner, e: ParticipantEvent, now: Instant) {
