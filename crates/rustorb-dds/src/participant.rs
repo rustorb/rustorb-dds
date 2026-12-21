@@ -1093,7 +1093,7 @@ impl WriterState {
     fn is_congested(&self) -> bool {
         self.qos.reliability.kind == ReliabilityKind::Reliable
             && self.qos.history == History::KeepAll
-            && self.rtps.unacknowledged_octets() >= MAX_UNACKNOWLEDGED
+            && self.rtps.unacknowledged_octets_reach(MAX_UNACKNOWLEDGED)
     }
 
     fn transient_local(&self) -> bool {
