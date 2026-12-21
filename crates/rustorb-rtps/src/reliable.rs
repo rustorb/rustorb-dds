@@ -86,9 +86,8 @@ struct Batcher {
     header: Header,
     dest: GuidPrefix,
     max_size: usize,
-    messages: Vec<Message>,
-    /// The approximate size of each message in `messages`.
-    sizes: Vec<usize>,
+    /// The messages, each with its approximate size.
+    messages: Vec<(Message, usize)>,
     size: usize,
     /// The source timestamp in force in the last message (8.3.4: INFO_TS
     /// applies to the submessages after it in the same message).
@@ -102,7 +101,6 @@ impl Batcher {
             dest,
             max_size,
             messages: Vec::new(),
-            sizes: Vec::new(),
             size: 0,
             timestamp: None,
         }
@@ -183,29 +181,39 @@ impl Batcher {
     fn start_if_full(&mut self, approx_size: usize) {
         if self.messages.is_empty() || self.size + approx_size > self.max_size {
             let mut m = Message::new(self.header);
+            // INFO_DST, INFO_TS, DATA and HEARTBEAT, for a small sample.
+            m.submessages.reserve_exact(4);
             m.submessages
                 .push(Submessage::InfoDestination(InfoDestination {
                     guid_prefix: self.dest,
                 }));
-            self.messages.push(m);
             self.size = MESSAGE_OVERHEAD - 12;
-            self.sizes.push(self.size);
+            self.messages.push((m, self.size));
             self.timestamp = None;
         }
     }
 
     fn push_unchecked(&mut self, sub: Submessage, approx_size: usize) {
         self.size += approx_size;
-        *self.sizes.last_mut().expect("pushed with the message") = self.size;
-        self.messages
-            .last_mut()
-            .expect("pushed above")
-            .submessages
-            .push(sub);
+        let (m, size) = self.messages.last_mut().expect("pushed above");
+        *size = self.size;
+        m.submessages.push(sub);
     }
 
-    fn finish(self, locators: &[Locator], out: &mut Vec<Outgoing>) {
-        for (m, size) in self.messages.into_iter().zip(self.sizes) {
+    /// Like [`Self::finish`], for the destination of a reader with these
+    /// locators: nothing is made when there is nothing to send.
+    fn finish_to(self, unicast: &[Locator], multicast: &[Locator], out: &mut Vec<Outgoing>) {
+        if !self.messages.is_empty() {
+            self.finish(destination(unicast, multicast), out);
+        }
+    }
+
+    /// Encodes the messages for `locators`: the last one takes the
+    /// vector, the others a copy.
+    fn finish(self, locators: Vec<Locator>, out: &mut Vec<Outgoing>) {
+        let n = self.messages.len();
+        let mut locators = Some(locators);
+        for (i, (m, size)) in self.messages.into_iter().enumerate() {
             // Made at its full size at once: grown by doubling, a large
             // message was copied a few times into freshly mapped pages,
             // which made the writer of a 256 KiB sample half as fast (#141).
@@ -214,10 +222,12 @@ impl Batcher {
             let mut bytes = crate::pool::messages().take(size + 64);
             m.encode_into(&mut bytes, Endianness::NATIVE)
                 .expect("messages built here are encodable");
-            out.push(Outgoing {
-                bytes,
-                locators: locators.to_vec(),
-            });
+            let locators = if i + 1 == n {
+                locators.take().unwrap_or_default()
+            } else {
+                locators.clone().unwrap_or_default()
+            };
+            out.push(Outgoing { bytes, locators });
         }
     }
 }
@@ -297,6 +307,10 @@ pub struct WriterConfig {
     pub max_repair_size: usize,
     /// How long after `max_repair_size` octets of repairs to send more.
     pub repair_interval: Duration,
+}
+
+fn payload_octets(p: Option<&SerializedPayload>) -> usize {
+    p.map_or(0, |p| p.bytes.len())
 }
 
 /// With [`WriterConfig::acknowledgment_batch`] above 1, a HEARTBEAT also
@@ -399,8 +413,12 @@ pub struct ReliableWriter {
     vendor_id: VendorId,
     config: WriterConfig,
     history: BTreeMap<SequenceNumber, Change>,
+    /// The payload octets of the changes in `history`.
+    history_octets: usize,
     last_sn: SequenceNumber,
     readers: FastMap<Guid, ReaderProxy>,
+    /// Scratch for the GUIDs of `readers` in order (see [`Self::poll`]).
+    order: Vec<Guid>,
     /// The changes directed to one reader: the others are sent a GAP
     /// instead (as for a filtered change, 8.7.3.4).
     directed: BTreeMap<SequenceNumber, Guid>,
@@ -421,8 +439,10 @@ impl ReliableWriter {
             vendor_id,
             config,
             history: BTreeMap::new(),
+            history_octets: 0,
             last_sn: SequenceNumber(0),
             readers: FastMap::default(),
+            order: Vec::new(),
             directed: BTreeMap::new(),
             heartbeat_count: 0,
             next_heartbeat: None,
@@ -463,6 +483,7 @@ impl ReliableWriter {
     ) -> SequenceNumber {
         self.last_sn.0 += 1;
         let sn = self.last_sn;
+        self.history_octets += payload_octets(payload.as_ref());
         self.history.insert(
             sn,
             Change {
@@ -519,9 +540,10 @@ impl ReliableWriter {
 
     /// Removes the oldest change; returns its sequence number.
     pub fn remove_oldest(&mut self) -> Option<SequenceNumber> {
-        let sn = self.history.pop_first().map(|(sn, _)| sn);
-        self.directed.remove(&sn?);
-        sn
+        let (sn, c) = self.history.pop_first()?;
+        self.history_octets -= payload_octets(c.payload.as_ref());
+        self.directed.remove(&sn);
+        Some(sn)
     }
 
     /// Removes the changes that every matched reader has acknowledged
@@ -542,7 +564,9 @@ impl ReliableWriter {
             .first_key_value()
             .is_some_and(|(sn, _)| *sn <= acked)
         {
-            self.history.pop_first();
+            if let Some((_, c)) = self.history.pop_first() {
+                self.history_octets -= payload_octets(c.payload.as_ref());
+            }
             removed += 1;
         }
         if removed > 0 && !self.directed.is_empty() {
@@ -555,7 +579,13 @@ impl ReliableWriter {
     /// yet are sent a GAP instead.
     pub fn remove_change(&mut self, sn: SequenceNumber) -> bool {
         self.directed.remove(&sn);
-        self.history.remove(&sn).is_some()
+        match self.history.remove(&sn) {
+            Some(c) => {
+                self.history_octets -= payload_octets(c.payload.as_ref());
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the change `sn` is in the history.
@@ -699,6 +729,14 @@ impl ReliableWriter {
             .sum()
     }
 
+    /// Whether some matched reliable reader has not acknowledged `limit`
+    /// octets or more of the changes in the history: as
+    /// `unacknowledged_octets() >= limit`, without walking the history
+    /// when all of it holds less (#173).
+    pub fn unacknowledged_octets_reach(&self, limit: usize) -> bool {
+        self.history_octets >= limit && self.unacknowledged_octets() >= limit
+    }
+
     /// Whether every matched reliable reader has acknowledged every
     /// change written so far (what `wait_for_acknowledgments` waits for).
     pub fn is_all_acked(&self) -> bool {
@@ -785,12 +823,15 @@ impl ReliableWriter {
             .next()
             .copied()
             .unwrap_or(SequenceNumber(self.last_sn.0 + 1));
-        let mut out = Vec::new();
-        let mut guids: Vec<Guid> = self.readers.keys().copied().collect();
-        guids.sort();
-        for g in guids {
+        let mut out = Vec::with_capacity(self.readers.len());
+        // The readers in order, in a vector kept from one poll to the next
+        // rather than made for each written change (#173).
+        let mut guids = std::mem::take(&mut self.order);
+        guids.clear();
+        guids.extend(self.readers.keys().copied());
+        guids.sort_unstable();
+        for &g in &guids {
             let p = self.readers.get_mut(&g).expect("listed above");
-            let dest = destination(&p.unicast, &p.multicast);
             let mut b = Batcher::new(header, g.prefix, self.config.max_message_size);
             if !p.reliable {
                 // Best effort: each new change once, nothing else.
@@ -804,7 +845,7 @@ impl ReliableWriter {
                     p.highest_sent = self.last_sn;
                     p.acked = self.last_sn;
                 }
-                b.finish(&dest, &mut out);
+                b.finish_to(&p.unicast, &p.multicast, &mut out);
                 continue;
             }
             let mut sent_something = false;
@@ -949,8 +990,9 @@ impl ReliableWriter {
                 };
                 b.push_trailer(Submessage::Heartbeat(hb), 32, frag.max_datagram_size);
             }
-            b.finish(&dest, &mut out);
+            b.finish_to(&p.unicast, &p.multicast, &mut out);
         }
+        self.order = guids;
         if sent_without_asking {
             // Reset by each change sent: asked once the writer pauses.
             self.ask_at = Some(now + self.config.acknowledgment_delay);
@@ -991,7 +1033,7 @@ impl ReliableWriter {
                 }),
                 32,
             );
-            b.finish(&dest, &mut out);
+            b.finish(dest, &mut out);
         }
         out
     }
@@ -1635,7 +1677,7 @@ impl ReliableReader {
                     0,
                 );
             }
-            b.finish(&destination(&p.unicast, &p.multicast), &mut out);
+            b.finish(destination(&p.unicast, &p.multicast), &mut out);
         }
         out
     }
