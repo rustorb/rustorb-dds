@@ -45,6 +45,8 @@ version and one tag, `v<version>`; the Python package 0.1.0 alone was tagged
   thread runs discovery and the timers only when something is due (and
   at least every 1 ms) rather than for each ACKNACK, and the writer's
   history no longer reallocates or walks itself whole on every write.
+  Each write also makes fewer allocations when it builds and sends its
+  message.
 
 ## [0.5.0] - 2026-12-08
 
