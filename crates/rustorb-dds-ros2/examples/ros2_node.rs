@@ -20,6 +20,11 @@
 //! Then they print the publishers of their topic in the ROS 2 graph,
 //! each with its node: `graph: /talker publishes /chatter
 //! std_msgs/msg/String`.
+//!
+//! With the environment variable `ROS2_STRING_TYPE` (for example
+//! `example_interfaces/msg/String`, which the demo talker and listener of
+//! ROS 2 Lyrical use), `/chatter` is of that type instead of
+//! `std_msgs/msg/String`.
 
 use std::time::{Duration, Instant};
 
@@ -29,6 +34,7 @@ use rustorb_dds_ros2::{QosProfile, RosParticipant, TypeLibrary, UserData, Value}
 /// Used when no ROS 2 installation has the files.
 const FALLBACK: &[(&str, &str)] = &[
     ("std_msgs/msg/String", "string data\n"),
+    ("example_interfaces/msg/String", "string data\n"),
     (
         "geometry_msgs/msg/Vector3",
         "float64 x\nfloat64 y\nfloat64 z\n",
@@ -54,7 +60,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, text) in FALLBACK {
         types.add_text(name, text)?;
     }
-    let string = types.message("std_msgs/msg/String")?;
+    let string_type =
+        std::env::var("ROS2_STRING_TYPE").unwrap_or_else(|_| "std_msgs/msg/String".into());
+    let string = types.message(&string_type)?;
     let twist = types.message("geometry_msgs/msg/Twist")?;
     let ros = RosParticipant::new(domain)?;
     let none = UserData::new();

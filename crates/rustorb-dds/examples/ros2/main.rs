@@ -15,7 +15,12 @@
 //!
 //! ROS 2 puts a topic `name` on DDS as `rt/name`, and a message type
 //! `pkg/msg/Name` as `pkg::msg::dds_::Name_`; `std_msgs.rs` is what
-//! `rustorb-idl -brust -Wbdds_only` generates for `interop/idl/String.idl`.
+//! `rustorb-idl -brust -Wbdds_only` generates for `interop/idl/String.idl`,
+//! and `example_interfaces.rs` for the same with the module
+//! `example_interfaces`. With the environment variable `ROS2_STRING_TYPE`
+//! set to `example_interfaces/msg/String`, the example uses that type,
+//! which the demo talker and listener of ROS 2 Lyrical use instead of
+//! `std_msgs/msg/String`.
 //! The QoS are those of ROS 2's default profile: RELIABLE, VOLATILE,
 //! KEEP_LAST(10).
 //!
@@ -27,6 +32,8 @@
 //! topic `ros_discovery_info`, which this example does not do.
 
 #[allow(dead_code, clippy::all)]
+mod example_interfaces;
+#[allow(dead_code, clippy::all)]
 mod std_msgs;
 
 use std::time::{Duration, Instant};
@@ -35,7 +42,7 @@ use rustorb_dds::{
     DataReaderQos, DataWriterQos, DomainParticipant, Error, History, ParticipantConfig,
     Reliability, StatusMask, WaitSet,
 };
-use std_msgs::std_msgs::msg::dds::String as StringMsg;
+use rustorb_typesupport::TopicType;
 
 /// The DDS topic of the ROS 2 topic `/chatter`.
 const TOPIC: &str = "rt/chatter";
@@ -43,12 +50,48 @@ const TOPIC: &str = "rt/chatter";
 const DEPTH: usize = 10;
 /// The USER_DATA of a ROS 2 participant.
 const ENCLAVE: &[u8] = b"enclave=/;";
-/// The USER_DATA of ROS 2 endpoints of type `std_msgs/msg/String`: its
-/// type hash, as ROS 2 Jazzy announces it.
-const TYPE_HASH: &[u8] =
-    b"typehash=RIHS01_df668c740482bbd48fb39d76a70dfd4bd59db1288021743503259e948f6b1a18;";
+/// A ROS 2 message with one string `data`.
+trait StringMsg: TopicType<Rust = Self> + Send + Sync + 'static {
+    /// The USER_DATA of ROS 2 endpoints of the type: its type hash, as
+    /// ROS 2 announces it.
+    const TYPE_HASH: &'static [u8];
+    fn new(data: String) -> Self;
+    fn data(&self) -> &str;
+}
+
+impl StringMsg for std_msgs::std_msgs::msg::dds::String {
+    const TYPE_HASH: &'static [u8] =
+        b"typehash=RIHS01_df668c740482bbd48fb39d76a70dfd4bd59db1288021743503259e948f6b1a18;";
+    fn new(data: String) -> Self {
+        Self { data }
+    }
+    fn data(&self) -> &str {
+        &self.data
+    }
+}
+
+impl StringMsg for example_interfaces::example_interfaces::msg::dds::String {
+    const TYPE_HASH: &'static [u8] =
+        b"typehash=RIHS01_5509d866a579951f2fc6c19577c32605ba16f308cae7b498341d79536d4eb06b;";
+    fn new(data: String) -> Self {
+        Self { data }
+    }
+    fn data(&self) -> &str {
+        &self.data
+    }
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    match std::env::var("ROS2_STRING_TYPE").as_deref() {
+        Ok("example_interfaces/msg/String") => {
+            run::<example_interfaces::example_interfaces::msg::dds::String>()
+        }
+        Ok("std_msgs/msg/String") | Err(_) => run::<std_msgs::std_msgs::msg::dds::String>(),
+        Ok(other) => Err(format!("ROS2_STRING_TYPE {other:?} is not supported").into()),
+    }
+}
+
+fn run<M: StringMsg>() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let role = args.get(1).map(String::as_str).unwrap_or("listener");
     let arg = |i: usize| -> Result<Option<u64>, Box<dyn std::error::Error>> {
@@ -62,7 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = ParticipantConfig::new(domain);
     config.user_data = ENCLAVE.to_vec();
     let participant = DomainParticipant::with_config(config)?;
-    let topic = participant.create_topic::<StringMsg>(TOPIC)?;
+    let topic = participant.create_topic::<M>(TOPIC)?;
     match role {
         "talker" => {
             let interval = Duration::from_millis(arg(4)?.unwrap_or(1000));
@@ -71,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 DataWriterQos {
                     reliability: Reliability::reliable(),
                     history: History::KeepLast(DEPTH),
-                    user_data: TYPE_HASH.to_vec(),
+                    user_data: M::TYPE_HASH.to_vec(),
                     ..DataWriterQos::default()
                 },
             )?;
@@ -85,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 i += 1;
                 let data = format!("Hello World: {i}");
                 println!("rustorb-dds: Publishing: '{data}'");
-                writer.write(&StringMsg { data })?;
+                writer.write(&M::new(data))?;
                 std::thread::sleep(interval);
             }
             writer.wait_for_acknowledgments(Duration::from_secs(10))?;
@@ -99,7 +142,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     DataReaderQos {
                         reliability: Reliability::reliable(),
                         history: History::KeepLast(DEPTH),
-                        user_data: TYPE_HASH.to_vec(),
+                        user_data: M::TYPE_HASH.to_vec(),
                         ..DataReaderQos::default()
                     },
                 )?;
@@ -117,7 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     r => r?,
                 };
                 for m in reader.take().into_iter().filter_map(|s| s.data) {
-                    println!("rustorb-dds: I heard: [{}]", m.data);
+                    println!("rustorb-dds: I heard: [{}]", m.data());
                     got += 1;
                 }
             }

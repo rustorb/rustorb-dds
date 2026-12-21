@@ -34,7 +34,7 @@ use rustorb_rtps::{
 };
 use rustorb_typesupport::TopicType;
 use rustorb_xtypes::dynamic::{ContentFilter, DynamicData, DynamicType, DynamicTypeBuilderFactory};
-use rustorb_xtypes::type_object::{TypeIdentifier, TypeInformation};
+use rustorb_xtypes::type_object::{TypeIdentifier, TypeInformation, TypeObject};
 use rustorb_xtypes::typelookup::{
     GetTypeDependenciesIn, GetTypesIn, TypeLookupCall, TypeLookupReturn,
 };
@@ -3162,6 +3162,36 @@ fn request_complete_types(inner: &mut Inner, server: GuidPrefix, info: &TypeInfo
     }
 }
 
+/// For the endpoints that wait for minimal TypeObjects, builds them from
+/// the complete ones when those are here (`TypeRegistry::derive_minimal`):
+/// Fast DDS 3.x answers a getTypes for minimal identifiers with complete
+/// TypeObjects (rustorb-dds#159). Asks `server`, which answered so, for
+/// the complete TypeObjects still missing for that. Returns how many
+/// TypeObjects were added.
+fn derive_minimal_types(inner: &mut Inner, server: GuidPrefix) -> usize {
+    let mut added = 0;
+    let mut ask = Vec::new();
+    for (_, remote) in inner.sedp.unresolved_types() {
+        let Some(info) = inner
+            .sedp
+            .remote_writer(&remote)
+            .or_else(|| inner.sedp.remote_reader(&remote))
+            .and_then(|d| d.type_information.clone())
+        else {
+            continue;
+        };
+        let registry = inner.sedp.registry_mut();
+        added += registry.derive_minimal(&info);
+        if remote.prefix == server && !registry.knows(&info.minimal.typeid_with_size.type_id) {
+            ask.push(info);
+        }
+    }
+    for info in ask {
+        request_complete_types(inner, server, &info);
+    }
+    added
+}
+
 /// Takes in a TypeLookup reply: keeps the TypeObjects it brings and
 /// matches again the endpoints that waited for them, or asks for the
 /// types it says a type depends on.
@@ -3169,7 +3199,14 @@ fn type_lookup_replied(inner: &mut Inner, r: TypeLookupReplied, now: Instant) {
     match r.reply.data {
         TypeLookupReturn::GetTypes(Ok(out)) => {
             // Each TypeObject is checked against its TypeIdentifier.
-            let added = inner.sedp.registry_mut().add_pairs(&out.types).unwrap_or(0);
+            let mut added = inner.sedp.registry_mut().add_pairs(&out.types).unwrap_or(0);
+            let complete = out
+                .types
+                .iter()
+                .any(|p| matches!(p.type_object, TypeObject::Complete(_)));
+            if complete {
+                added += derive_minimal_types(inner, r.server);
+            }
             inner.learnt_types += added;
             if added > 0 {
                 let events = inner.sedp.rematch_unresolved();
