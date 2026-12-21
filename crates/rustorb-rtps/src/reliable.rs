@@ -525,10 +525,18 @@ impl ReliableWriter {
             .map(|r| r.acked)
             .min()
             .unwrap_or(self.last_sn);
-        let keep = self.history.split_off(&SequenceNumber(acked.0 + 1));
-        let removed = self.history.len();
-        self.history = keep;
-        if removed > 0 {
+        // One at a time from the front rather than `split_off`, which
+        // allocates new nodes on every write (#173).
+        let mut removed = 0;
+        while self
+            .history
+            .first_key_value()
+            .is_some_and(|(sn, _)| *sn <= acked)
+        {
+            self.history.pop_first();
+            removed += 1;
+        }
+        if removed > 0 && !self.directed.is_empty() {
             self.prune_directed();
         }
         removed

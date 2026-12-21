@@ -1134,7 +1134,11 @@ impl WriterState {
             }
         }
         let rtps = &self.rtps;
-        self.change_instance.retain(|sn, _| rtps.contains(*sn));
+        // Every change of the history has an entry (`add`): only when
+        // there are more entries than changes are some stale (#173).
+        if self.change_instance.len() > rtps.len() {
+            self.change_instance.retain(|sn, _| rtps.contains(*sn));
+        }
         #[cfg(feature = "shm")]
         {
             let old = self.loans.len().saturating_sub(LOANS_KEPT);
